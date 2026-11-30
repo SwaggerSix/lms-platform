@@ -20,6 +20,12 @@
  *   (MP4 or MOV, up to MAX_VIDEO_BYTES, sent by resumable upload) and two
  *   Word documents.
  *
+ * - **Facilitation Skills** (FAC-100, 2026-11-30): one capstone per version
+ *   (gothamCulture, Gotham Government Services), opening once the course's
+ *   final exam is passed. Four pieces: the session recording (MP4 or MOV up
+ *   to MAX_VIDEO_BYTES, or a link), the session plan and self-review (Word),
+ *   and the consent record. The assessor is never named to learners (D-07a).
+ *
  * Content comes from surveycraft docs/training/<course>/modules/*-M6/M10.
  * Pure rules and content live here; database work is in capstone-service.ts.
  */
@@ -33,6 +39,7 @@ export const CAPSTONE_KINDS = [
   "presentation",
   "document_1",
   "document_2",
+  "document_3",
 ] as const;
 export type CapstoneKind = (typeof CAPSTONE_KINDS)[number];
 export type SubmissionStatus = "submitted" | "passed" | "resubmit" | "not_passed";
@@ -188,6 +195,12 @@ export const MAX_VIDEO_BYTES = 5 * 1024 * 1024 * 1024;
 export const RESUMABLE_OVER_BYTES = MAX_FILE_BYTES;
 export const MAX_ATTEMPTS = 2;
 
+const ALLOWED_TYPES_DOC = {
+  "application/pdf": "pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/msword": "doc",
+};
+
 const WORD_TYPES = {
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/msword": "doc",
@@ -277,6 +290,102 @@ function artOfPresentation(v: { issuer: string; packageId: string; tag: string; 
           "Name what worked, what didn't, and what you'd change, with a moment from the video for each.",
           "Finish with your action plan: two or three specific things you'll do differently next time, and when.",
           "Upload it as a Word document (.docx or .doc), up to 50 MB.",
+        ],
+      },
+    ],
+    pushback: null,
+    turnaround: "about 10 business days",
+  };
+}
+
+
+/**
+ * The Facilitation Skills capstone (course FAC-100, 03-assessment-bank §4.1),
+ * the same for both versions apart from the issuer and the package its
+ * rubric and templates come from. Marked against the 8-criterion rubric:
+ * every criterion must reach 3, and three conditions fail it outright.
+ */
+function facilitationSkills(v: { issuer: string; packageId: string; tag: string }): CapstoneConfig {
+  const file = (path: string) => `/scorm-content/${v.packageId}/${encodeURI(path)}`;
+  const dl = (slug: string, label: string, detail: string): CapstoneDownload => ({
+    label,
+    href: file(`downloads/FAC-100-${v.tag}-${slug}`),
+    detail,
+  });
+  const rubric = dl("rubric.pdf", "rubric", "PDF, 2 pages");
+  return {
+    title: "Capstone: Facilitation Skills",
+    intro:
+      "Plan and facilitate a session with a real group, record it with everyone's consent, review your own recording, and hand in four things: your session plan, the recording, your self-review and your consent record. The session must have at least 5 people, not counting you, meeting for a real purpose, and run 25 to 45 minutes from your opening to your close. A course assessor marks it against the rubric within about 10 business days; every criterion must reach 3. Recording anyone who hasn't agreed, mocking or shaming a participant, or recording a decision the group didn't make fails the capstone, whatever else is true. If a piece isn't there yet, you get written feedback and one resubmission. Only your assessor sees what you hand in, and your recording is deleted once the credential decision is made.",
+    summary:
+      "Hand in your session plan, recording, self-review and consent record. It opens once you've passed the course's final exam.",
+    issuer: v.issuer,
+    partnerPortal: false,
+    autoAward: true,
+    secondFail: "A course assessor will be in touch about next steps.",
+    pieces: [
+      {
+        kind: "document_1",
+        label: "Session plan",
+        noun: "session plan",
+        title: "Session plan",
+        file: "document",
+        types: WORD_TYPES,
+        link: "none",
+        downloads: [dl("session-plan.docx", "Session Plan template (Word)", "ready to fill in")],
+        instructions: [
+          "Use the Session Plan template (download it above), the same one you used in Module 3.",
+          "Plan the session you recorded. The assessor reads your plan alongside the recording.",
+          "Write the desired outcome as a product the group will leave with, and each agenda item as a question.",
+          "Upload it as a Word document (.docx or .doc), up to 50 MB.",
+        ],
+      },
+      {
+        kind: "presentation",
+        label: "Recording",
+        noun: "session recording",
+        title: "Session recording",
+        file: "video",
+        types: { "video/mp4": "mp4", "video/quicktime": "mov" },
+        maxBytes: MAX_VIDEO_BYTES,
+        link: "or-file",
+        linkLabel: "Link to your recording",
+        downloads: [rubric],
+        instructions: [
+          "The whole session, from your opening to your close: 25 to 45 minutes.",
+          "Upload it as an MP4 or MOV file, up to 5 GB. A large video can take a while: keep this page open until it says it's handed in. If your connection drops, the upload picks up where it left off.",
+          "Or give a link instead. The assessor must be able to open it without signing in. Don't make it public.",
+        ],
+      },
+      {
+        kind: "document_2",
+        label: "Self-review",
+        noun: "self-review",
+        title: "Self-review",
+        file: "document",
+        types: WORD_TYPES,
+        link: "none",
+        downloads: [dl("capstone-self-review.docx", "Capstone Self-Review template (Word)", "ready to fill in"), rubric],
+        instructions: [
+          "Watch your recording all the way through before you write anything.",
+          "Use the Capstone Self-Review template (download it above). For each rubric criterion, give a score and at least one time-stamped moment.",
+          "Name your two strengths and two improvements as behaviors, and finish with your action plan: what, in which session, and how you'll know.",
+          "1,500 words at most. Upload it as a Word document (.docx or .doc), up to 50 MB.",
+        ],
+      },
+      {
+        kind: "document_3",
+        label: "Consent record",
+        noun: "consent record",
+        title: "Consent record",
+        file: "document",
+        types: { ...ALLOWED_TYPES_DOC, "image/jpeg": "jpg", "image/png": "png" },
+        link: "none",
+        downloads: [dl("consent-script-and-form.pdf", "Recording Consent Script and Form", "PDF, 1 page")],
+        instructions: [
+          "Hand in the signed consent forms, or the email replies where people agreed, as a PDF, Word file or photo.",
+          "If everyone agreed on the recording itself, upload a short note giving the minute where they do.",
+          "Every person recorded must have agreed. A recording without consent fails the capstone.",
         ],
       },
     ],
@@ -443,6 +552,18 @@ export const CAPSTONES: Record<string, CapstoneConfig> = {
     tag: "GGS",
     suffix: " (GGS)",
   }),
+
+  // Package ids: the FAC-100 SCORM packages imported 2026-11-30.
+  "facilitation-skills-gc": facilitationSkills({
+    issuer: "gothamCulture",
+    packageId: "15ec442f-0cea-4db8-a0af-bf09338740c6",
+    tag: "gC",
+  }),
+  "facilitation-skills-ggs": facilitationSkills({
+    issuer: "Gotham Government Services",
+    packageId: "b9e894cf-456d-4655-833b-32aab03a2870",
+    tag: "GGS",
+  }),
 };
 
 
@@ -498,6 +619,9 @@ const EXT_TYPES: Record<string, string> = {
   mp4: "video/mp4",
   mov: "video/quicktime",
   webm: "video/webm",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
 };
 
 /**
