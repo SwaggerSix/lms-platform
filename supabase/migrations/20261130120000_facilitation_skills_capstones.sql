@@ -26,11 +26,11 @@ INSERT INTO public.certifications
 SELECT v.id, 'Certified in Facilitation Skills', v.description, NULL, ARRAY[v.course_id], v.capstone_key, 'active', NULL
 FROM (VALUES
   ('506c8c5c-16a6-4a63-9cbb-fda82e40ad05'::uuid,
-   'FAC_GC_COURSE_ID'::uuid,
+   '186a0486-247f-4fdf-8eb5-45786e37c283'::uuid,
    'Awarded by gothamCulture when the learner has passed the Facilitation Skills final exam and the assessor has passed their session plan, recording, self-review and consent record.',
    'facilitation-skills-gc'),
   ('e36b3c2a-7f52-4910-9973-6e74d944120a'::uuid,
-   'FAC_GGS_COURSE_ID'::uuid,
+   'c88b1ce0-31c0-4f86-8eb9-44640a4b5170'::uuid,
    'Awarded by Gotham Government Services when the learner has passed the Facilitation Skills final exam and the assessor has passed their session plan, recording, self-review and consent record.',
    'facilitation-skills-ggs')
 ) AS v(id, course_id, description, capstone_key)

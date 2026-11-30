@@ -553,15 +553,15 @@ export const CAPSTONES: Record<string, CapstoneConfig> = {
     suffix: " (GGS)",
   }),
 
-  // Package ids: filled in after the FAC-100 packages are imported.
+  // Package ids: the FAC-100 SCORM packages imported 2026-11-30.
   "facilitation-skills-gc": facilitationSkills({
     issuer: "gothamCulture",
-    packageId: "FAC_GC_PACKAGE_ID",
+    packageId: "15ec442f-0cea-4db8-a0af-bf09338740c6",
     tag: "gC",
   }),
   "facilitation-skills-ggs": facilitationSkills({
     issuer: "Gotham Government Services",
-    packageId: "FAC_GGS_PACKAGE_ID",
+    packageId: "b9e894cf-456d-4655-833b-32aab03a2870",
     tag: "GGS",
   }),
 };
