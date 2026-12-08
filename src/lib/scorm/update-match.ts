@@ -47,15 +47,19 @@ export function findLikelyCourses(
   fileName: string,
   typedTitle: string | undefined,
   courses: ExistingScormCourse[]
-): Array<ExistingScormCourse & { lessonId: string }> {
+): Array<ExistingScormCourse & { lessonId: string | null }> {
   const stem = packageStem(fileName);
-  const out: Array<ExistingScormCourse & { lessonId: string }> = [];
+  const out: Array<ExistingScormCourse & { lessonId: string | null }> = [];
   for (const c of courses) {
     if (c.status === "archived" || c.lessons.length === 0) continue;
     const byFile = c.lessons.find((l) => l.fileName && stem !== "" && packageStem(l.fileName) === stem);
-    const byTitle = typedTitle && sameTitle(typedTitle, c.title) ? c.lessons[0] : undefined;
-    const lesson = byFile ?? byTitle;
-    if (lesson) out.push({ ...c, lessonId: lesson.id });
+    if (byFile) {
+      out.push({ ...c, lessonId: byFile.id });
+    } else if (typedTitle && sameTitle(typedTitle, c.title)) {
+      // A title alone can't say which package to replace in a multi-package
+      // course: null means "ask which one".
+      out.push({ ...c, lessonId: c.lessons.length === 1 ? c.lessons[0].id : null });
+    }
   }
   return out.sort((a, b) => b.inProgress - a.inProgress || a.title.localeCompare(b.title));
 }

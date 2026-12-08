@@ -115,6 +115,10 @@ export default function ScormManageClient({
           });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "Publish failed");
+      if (d.warning) {
+        setMessage({ kind: "error", text: d.warning });
+        return;
+      }
       setMessage({
         kind: "ok",
         text: !isPublished
@@ -123,11 +127,11 @@ export default function ScormManageClient({
             ? `Update is live for everyone. ${plural(d.learners_moved ?? 0, "learner", "learners")} in progress moved to it, with their progress kept.`
             : "Update is live for new learners. Learners already in progress stay on the version they started.",
       });
-      router.refresh();
     } catch (e) {
       setMessage({ kind: "error", text: e instanceof Error ? e.message : "Publish failed" });
     } finally {
       setPublishing(false);
+      router.refresh();
     }
   };
 
@@ -207,7 +211,7 @@ export default function ScormManageClient({
                 {inProgress > 0
                   ? `: new learners, and the ${plural(inProgress, "learner", "learners")} already in progress. They keep their progress.`
                   : ". (Nobody is in the middle of this course right now.)"}
-                <span className="block text-xs text-gray-500">Best for fixes and small changes.</span>
+                <span className="block text-xs text-gray-500">Best for fixes and re-exports of the same course.</span>
               </span>
             </label>
             <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-200 bg-white p-3 text-sm">

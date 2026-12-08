@@ -76,11 +76,13 @@ describe("POST versions with apply_to", () => {
     expect(res.status).toBe(400);
     expect(snapshot).not.toHaveBeenCalled();
   });
-  it("says so plainly if the version went live but learners couldn't be moved", async () => {
+  it("treats a failed move as a partial success: live for new learners, with a warning", async () => {
     moved = null;
     const res = await post({ apply_to: "everyone" });
-    expect(res.status).toBe(500);
-    expect((await res.json()).error).toMatch(/live for new learners/);
+    expect(res.status).toBe(201);
+    const d = await res.json();
+    expect(d.learners_moved).toBeNull();
+    expect(d.warning).toMatch(/live for new learners/);
   });
 });
 

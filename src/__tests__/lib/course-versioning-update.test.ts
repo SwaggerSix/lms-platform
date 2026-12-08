@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lessonsChangedSince, moveInProgressEnrollments } from "@/lib/courses/versioning";
+import { lessonsChangedSince, moveInProgressEnrollments, countInProgressLearners } from "@/lib/courses/versioning";
 
 /**
  * Course SCORM page: "you have an update that isn't live yet" is worked out from
@@ -24,47 +24,65 @@ describe("lessonsChangedSince", () => {
       )
     ).toEqual(["l1", "l2"]);
   });
+  it("flags a removed lesson, and everything when there's no snapshot", () => {
+    expect(lessonsChangedSince([], snap)).toEqual(["l1"]);
+    expect(lessonsChangedSince([{ id: "l1", content_url: "x" }], null)).toEqual(["l1"]);
+  });
 });
 
-function fakeService(rows: Array<{ id: string; course_version_id: string | null }>, failUpdate = false) {
-  const calls: { statuses?: string[]; updatedIds?: string[]; value?: unknown } = {};
+/** Records the filters of each query; resolves with the given result. */
+function fakeService(result: { count?: number | null; error?: { message: string } | null }) {
+  const queries: Array<{ ops: Array<[string, ...unknown[]]> }> = [];
   const service = {
-    from: () => {
+    from: (table: string) => {
+      const rec = { ops: [["from", table]] as Array<[string, ...unknown[]]> };
+      queries.push(rec);
       const q: any = {};
-      q.select = () => q;
-      q.eq = () => q;
-      q.in = (col: string, vals: string[]) => {
-        if (col === "status") {
-          calls.statuses = vals;
-          return Promise.resolve({ data: rows, error: null });
-        }
-        calls.updatedIds = vals;
-        return Promise.resolve({ error: failUpdate ? { message: "boom" } : null });
-      };
-      q.update = (v: unknown) => {
-        calls.value = v;
-        return q;
-      };
+      for (const op of ["select", "update", "eq", "in", "not", "neq"]) {
+        q[op] = (...args: unknown[]) => {
+          rec.ops.push([op, ...args]);
+          return q;
+        };
+      }
+      q.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
+        Promise.resolve({ count: result.count ?? null, error: result.error ?? null }).then(res, rej);
       return q;
     },
   };
-  return { service: service as any, calls };
+  return { service: service as any, queries };
 }
 
 describe("moveInProgressEnrollments", () => {
-  it("moves only in-progress learners not already on the version", async () => {
-    const { service, calls } = fakeService([
-      { id: "e1", course_version_id: "v1" },
-      { id: "e2", course_version_id: "v2" },
-      { id: "e3", course_version_id: null },
-    ]);
+  it("moves, in one update, only in-progress learners pinned to another version", async () => {
+    const { service, queries } = fakeService({ count: 2 });
     expect(await moveInProgressEnrollments(service, "c", "v2")).toBe(2);
-    expect(calls.statuses).toEqual(["enrolled", "in_progress"]);
-    expect(calls.updatedIds).toEqual(["e1", "e3"]);
-    expect(calls.value).toEqual({ course_version_id: "v2" });
+    expect(queries).toHaveLength(1);
+    expect(queries[0].ops).toEqual([
+      ["from", "enrollments"],
+      ["update", { course_version_id: "v2" }, { count: "exact" }],
+      ["eq", "course_id", "c"],
+      ["in", "status", ["enrolled", "in_progress"]],
+      ["not", "course_version_id", "is", null],
+      ["neq", "course_version_id", "v2"],
+    ]);
   });
-  it("does nothing when everyone is already on it, and reports failure as null", async () => {
-    expect(await moveInProgressEnrollments(fakeService([{ id: "e1", course_version_id: "v2" }]).service, "c", "v2")).toBe(0);
-    expect(await moveInProgressEnrollments(fakeService([{ id: "e1", course_version_id: "v1" }], true).service, "c", "v2")).toBeNull();
+  it("reports failure as null", async () => {
+    expect(await moveInProgressEnrollments(fakeService({ error: { message: "boom" } }).service, "c", "v2")).toBeNull();
+  });
+});
+
+describe("countInProgressLearners", () => {
+  it("counts unpinned learners as on the live version", async () => {
+    let call = 0;
+    const service = {
+      from: () => {
+        const q: any = {};
+        for (const op of ["select", "eq", "in", "not", "neq"]) q[op] = () => q;
+        const n = call++ === 0 ? 5 : 2; // 5 in progress, 2 pinned to an older version
+        q.then = (res: (v: unknown) => unknown) => Promise.resolve({ count: n }).then(res);
+        return q;
+      },
+    } as any;
+    expect(await countInProgressLearners(service, "c", "v9")).toEqual({ onLive: 3, onOlder: 2 });
   });
 });

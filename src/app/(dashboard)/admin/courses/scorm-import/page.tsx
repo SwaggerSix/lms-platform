@@ -42,16 +42,16 @@ export default async function ScormImportPage() {
     if (lessons.length) courses.push({ courseId: c.id, title: c.title, slug: c.slug, status: c.status, inProgress: 0, lessons });
   }
 
-  if (courses.length) {
-    const { data: enr } = await service
-      .from("enrollments")
-      .select("course_id")
-      .in("course_id", courses.map((c) => c.courseId))
-      .in("status", [...IN_PROGRESS_STATUSES]);
-    const counts = new Map<string, number>();
-    for (const e of enr ?? []) counts.set((e as any).course_id, (counts.get((e as any).course_id) ?? 0) + 1);
-    for (const c of courses) c.inProgress = counts.get(c.courseId) ?? 0;
-  }
+  await Promise.all(
+    courses.map(async (c) => {
+      const { count } = await service
+        .from("enrollments")
+        .select("id", { count: "exact", head: true })
+        .eq("course_id", c.courseId)
+        .in("status", [...IN_PROGRESS_STATUSES]);
+      c.inProgress = count ?? 0;
+    })
+  );
 
   return <ScormImportClient courses={courses} />;
 }
