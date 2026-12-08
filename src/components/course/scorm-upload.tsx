@@ -19,6 +19,12 @@ interface ScormUploadProps {
   /** Hide the heading/description chrome (for use inside cards/modals). */
   bare?: boolean;
   disabled?: boolean;
+  /**
+   * Called with the chosen file before anything is uploaded. Return the target
+   * to upload to (it may differ from the props, e.g. "update that course
+   * instead"), or null to cancel.
+   */
+  beforeUpload?: (file: File) => Promise<ScormImportTarget | null>;
   onUploaded?: (result: ScormImportResult) => void;
 }
 
@@ -32,6 +38,7 @@ export default function ScormUpload({
   heading = "SCORM Package (e-learning)",
   bare = false,
   disabled = false,
+  beforeUpload,
   onUploaded,
 }: ScormUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -47,11 +54,16 @@ export default function ScormUpload({
   const busy = status === "uploading" || status === "processing";
 
   const upload = async (file: File) => {
+    let target: ScormImportTarget = lessonId ? { lessonId } : { courseId, title };
+    if (beforeUpload) {
+      const chosen = await beforeUpload(file);
+      if (!chosen) return;
+      target = chosen;
+    }
     setFileName(file.name);
     setError(null);
     setPct(0);
     setStatus("uploading");
-    const target: ScormImportTarget = lessonId ? { lessonId } : { courseId, title };
     try {
       const r = await uploadScormPackage(file, target, (phase, p) => {
         setStatus(phase);
