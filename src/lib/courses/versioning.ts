@@ -194,3 +194,52 @@ export async function getCurrentCourseVersionId(
     .maybeSingle();
   return data?.id ?? null;
 }
+
+/** Enrollment statuses that count as "still taking the course". */
+export const IN_PROGRESS_STATUSES = ["enrolled", "in_progress"] as const;
+
+/**
+ * Lessons whose launch URL (for SCORM: which package) differs between the live
+ * course and a version snapshot, plus lessons added since. Used to tell an
+ * admin "this update isn't live yet" from the server, so the answer survives a
+ * page reload.
+ */
+export function lessonsChangedSince(
+  live: Array<{ id: string; content_url: string | null }>,
+  snapshot: Pick<CourseSnapshot, "modules"> | null | undefined
+): string[] {
+  const before = new Map<string, string | null>();
+  for (const m of snapshot?.modules ?? []) for (const l of m.lessons ?? []) before.set(l.id, l.content_url ?? null);
+  return live.filter((l) => !before.has(l.id) || before.get(l.id) !== (l.content_url ?? null)).map((l) => l.id);
+}
+
+/**
+ * Move every learner still taking the course onto the given version. Their
+ * progress is kept: it is stored per lesson, and lesson ids don't change when a
+ * package is replaced. Completed (and failed/expired) enrollments stay on the
+ * version they finished, so completion records keep pointing at what was done.
+ * Returns how many enrollments moved, or null on failure.
+ */
+export async function moveInProgressEnrollments(
+  service: SupabaseClient,
+  courseId: string,
+  versionId: string
+): Promise<number | null> {
+  const { data: rows, error: readErr } = await service
+    .from("enrollments")
+    .select("id, course_version_id")
+    .eq("course_id", courseId)
+    .in("status", [...IN_PROGRESS_STATUSES]);
+  if (readErr) {
+    console.error("moveInProgressEnrollments read error:", readErr.message);
+    return null;
+  }
+  const ids = (rows ?? []).filter((r: any) => r.course_version_id !== versionId).map((r: any) => r.id as string);
+  if (ids.length === 0) return 0;
+  const { error } = await service.from("enrollments").update({ course_version_id: versionId }).in("id", ids);
+  if (error) {
+    console.error("moveInProgressEnrollments error:", error.message);
+    return null;
+  }
+  return ids.length;
+}

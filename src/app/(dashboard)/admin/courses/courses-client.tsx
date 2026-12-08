@@ -542,7 +542,7 @@ export default function CoursesClient({
             className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 transition-colors"
           >
             <Package className="h-4 w-4" />
-            Import SCORM
+            Upload SCORM (new or update)
           </a>
           <a
             href="/admin/courses/cover-import"

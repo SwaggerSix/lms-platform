@@ -3,7 +3,7 @@ import { authorize } from "@/lib/auth/authorize";
 import { authorizePermission } from "@/lib/auth/authorize-permission";
 import { createServiceClient } from "@/lib/supabase/service";
 import { logAudit } from "@/lib/audit";
-import { snapshotCourseVersion } from "@/lib/courses/versioning";
+import { snapshotCourseVersion, moveInProgressEnrollments } from "@/lib/courses/versioning";
 
 type Ctx = { params: Promise<{ slug: string }> };
 
@@ -68,8 +68,14 @@ export async function GET(_request: NextRequest, { params }: Ctx) {
  * This is the "publish new version" / republish-after-edits action; unlike the
  * automatic snapshot on the draft→published transition, it works on an
  * already-published course so edits become a new, immutable version.
+ *
+ * Body (optional): { apply_to: "everyone" | "new_only" }.
+ * - "new_only" (the default, and the old behavior): learners already taking the
+ *   course stay on the version they started.
+ * - "everyone": learners still taking the course move to the new version too,
+ *   keeping their progress (it is stored per lesson). Use it for fixes.
  */
-export async function POST(_request: NextRequest, { params }: Ctx) {
+export async function POST(request: NextRequest, { params }: Ctx) {
   const auth = await authorizePermission("courses.publish", "admin", "instructor");
   if (!auth.authorized) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
@@ -81,9 +87,27 @@ export async function POST(_request: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  const body = await request.json().catch(() => ({}));
+  const applyTo = body?.apply_to === undefined ? "new_only" : body.apply_to;
+  if (applyTo !== "everyone" && applyTo !== "new_only") {
+    return NextResponse.json({ error: 'apply_to must be "everyone" or "new_only"' }, { status: 400 });
+  }
+
   const versionId = await snapshotCourseVersion(service, course.id, auth.user.id);
   if (!versionId) {
     return NextResponse.json({ error: "Failed to publish new version" }, { status: 500 });
+  }
+
+  let moved = 0;
+  if (applyTo === "everyone") {
+    const n = await moveInProgressEnrollments(service, course.id, versionId);
+    if (n === null) {
+      return NextResponse.json(
+        { error: "The new version is live for new learners, but learners in progress couldn't be moved to it. Try \"Move them to the live version\"." },
+        { status: 500 }
+      );
+    }
+    moved = n;
   }
 
   logAudit({
@@ -91,7 +115,7 @@ export async function POST(_request: NextRequest, { params }: Ctx) {
     action: "created",
     entityType: "course_version",
     entityId: versionId,
-    newValues: { course_id: course.id },
+    newValues: { course_id: course.id, apply_to: applyTo, learners_moved: moved },
   });
 
   const { data } = await service
@@ -100,5 +124,8 @@ export async function POST(_request: NextRequest, { params }: Ctx) {
     .eq("id", versionId)
     .single();
 
-  return NextResponse.json({ version: data ? summarize(data) : { id: versionId } }, { status: 201 });
+  return NextResponse.json(
+    { version: data ? summarize(data) : { id: versionId }, apply_to: applyTo, learners_moved: moved },
+    { status: 201 }
+  );
 }

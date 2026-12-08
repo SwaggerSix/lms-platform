@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { getInstructorCourseIds } from "@/lib/instructor/instructor-queries";
 import ScormManageClient, { type ScormLessonRow } from "./scorm-client";
+import { lessonsChangedSince, IN_PROGRESS_STATUSES, type CourseSnapshot } from "@/lib/courses/versioning";
 
 export const metadata: Metadata = {
   title: "SCORM Packages | LMS Platform",
@@ -40,7 +41,7 @@ export default async function CourseScormPage({ params }: { params: Promise<{ sl
 
   const { data: currentVersion } = await service
     .from("course_versions")
-    .select("version_number, published_at")
+    .select("id, version_number, published_at, snapshot")
     .eq("course_id", course.id)
     .eq("is_current", true)
     .maybeSingle();
@@ -69,8 +70,30 @@ export default async function CourseScormPage({ params }: { params: Promise<{ sl
     }
   }
 
+  // Has a package changed since the live version was published? Worked out here
+  // (not in the browser) so a reload doesn't hide an unpublished update.
+  const liveLessons = modules.flatMap((m: any) => (m.lessons ?? []).map((l: any) => ({ id: l.id, content_url: l.content_url })));
+  const pendingLessonIds =
+    course.status === "published" && currentVersion
+      ? lessonsChangedSince(liveLessons, (currentVersion as any).snapshot as CourseSnapshot)
+      : [];
+
+  // Learners still taking the course: on the live version, or on an older one.
+  const { data: inProgress } = await service
+    .from("enrollments")
+    .select("course_version_id")
+    .eq("course_id", course.id)
+    .in("status", [...IN_PROGRESS_STATUSES]);
+  const learners = { onLive: 0, onOlder: 0 };
+  for (const e of inProgress ?? []) {
+    if (!currentVersion || (e as any).course_version_id === (currentVersion as any).id) learners.onLive++;
+    else learners.onOlder++;
+  }
+
   return (
     <ScormManageClient
+      pendingUpdate={pendingLessonIds.length > 0}
+      learners={learners}
       course={{ id: course.id, title: course.title, slug: course.slug, status: course.status }}
       lessons={lessons}
       totalLessons={totalLessons}
