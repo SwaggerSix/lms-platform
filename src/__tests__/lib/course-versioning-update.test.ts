@@ -38,7 +38,7 @@ function fakeService(result: { count?: number | null; error?: { message: string 
       const rec = { ops: [["from", table]] as Array<[string, ...unknown[]]> };
       queries.push(rec);
       const q: any = {};
-      for (const op of ["select", "update", "eq", "in", "not", "neq"]) {
+      for (const op of ["select", "update", "eq", "in", "not", "neq", "is"]) {
         q[op] = (...args: unknown[]) => {
           rec.ops.push([op, ...args]);
           return q;
@@ -53,17 +53,18 @@ function fakeService(result: { count?: number | null; error?: { message: string 
 }
 
 describe("moveInProgressEnrollments", () => {
-  it("moves, in one update, only in-progress learners pinned to another version", async () => {
+  it("pins unpinned learners and moves those pinned elsewhere, in two server-side updates", async () => {
     const { service, queries } = fakeService({ count: 2 });
-    expect(await moveInProgressEnrollments(service, "c", "v2")).toBe(2);
-    expect(queries).toHaveLength(1);
-    expect(queries[0].ops).toEqual([
+    expect(await moveInProgressEnrollments(service, "c", "v2")).toBe(4);
+    const common = [
       ["from", "enrollments"],
       ["update", { course_version_id: "v2" }, { count: "exact" }],
       ["eq", "course_id", "c"],
       ["in", "status", ["enrolled", "in_progress"]],
-      ["not", "course_version_id", "is", null],
-      ["neq", "course_version_id", "v2"],
+    ];
+    expect(queries.map((q) => q.ops)).toEqual([
+      [...common, ["is", "course_version_id", null]],
+      [...common, ["neq", "course_version_id", "v2"]],
     ]);
   });
   it("reports failure as null", async () => {

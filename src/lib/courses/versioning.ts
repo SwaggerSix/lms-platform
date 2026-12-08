@@ -226,31 +226,38 @@ export function lessonsChangedSince(
  * to be able to read the old one's saved state, which a re-export of the same
  * course can. For a restructured course, publish to new learners only.)
  *
- * Only enrollments pinned to a different version move. Unpinned ones
- * (course_version_id null: path, approval, invite and shop enrollments) already
- * see the live course. Completed, failed and expired enrollments keep the
- * version they finished, so completion records keep pointing at what was done.
+ * Unpinned enrollments (course_version_id null: path, approval, invite, shop
+ * and workflow enrollments) are pinned too. They see the live lesson rows, so
+ * leaving them unpinned would show them every later upload before it's
+ * published. Completed, failed and expired enrollments keep the version they
+ * finished, so completion records keep pointing at what was done.
  *
- * One server-side update, so it works for any number of learners. Returns how
- * many moved, or null on failure.
+ * Server-side updates (one for unpinned rows, one for rows pinned elsewhere),
+ * so it works for any number of learners. Returns how many moved, or null on
+ * failure.
  */
 export async function moveInProgressEnrollments(
   service: SupabaseClient,
   courseId: string,
   versionId: string
 ): Promise<number | null> {
-  const { count, error } = await service
-    .from("enrollments")
-    .update({ course_version_id: versionId }, { count: "exact" })
-    .eq("course_id", courseId)
-    .in("status", [...IN_PROGRESS_STATUSES])
-    .not("course_version_id", "is", null)
-    .neq("course_version_id", versionId);
-  if (error) {
-    console.error("moveInProgressEnrollments error:", error.message);
+  const base = () =>
+    service
+      .from("enrollments")
+      .update({ course_version_id: versionId }, { count: "exact" })
+      .eq("course_id", courseId)
+      .in("status", [...IN_PROGRESS_STATUSES]);
+  const unpinned = await base().is("course_version_id", null);
+  if (unpinned.error) {
+    console.error("moveInProgressEnrollments error:", unpinned.error.message);
     return null;
   }
-  return count ?? 0;
+  const older = await base().neq("course_version_id", versionId);
+  if (older.error) {
+    console.error("moveInProgressEnrollments error:", older.error.message);
+    return null;
+  }
+  return (unpinned.count ?? 0) + (older.count ?? 0);
 }
 
 /**
