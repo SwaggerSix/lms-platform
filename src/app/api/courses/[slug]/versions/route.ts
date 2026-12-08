@@ -98,16 +98,16 @@ export async function POST(request: NextRequest, { params }: Ctx) {
     return NextResponse.json({ error: "Failed to publish new version" }, { status: 500 });
   }
 
-  let moved = 0;
+  // A failed move is a partial success: the version is live (for new
+  // learners), so record it and say so rather than inviting a second publish.
+  let moved: number | null = 0;
+  let warning: string | undefined;
   if (applyTo === "everyone") {
-    const n = await moveInProgressEnrollments(service, course.id, versionId);
-    if (n === null) {
-      return NextResponse.json(
-        { error: "The new version is live for new learners, but learners in progress couldn't be moved to it. Try \"Move them to the live version\"." },
-        { status: 500 }
-      );
+    moved = await moveInProgressEnrollments(service, course.id, versionId);
+    if (moved === null) {
+      warning =
+        "The update is live for new learners, but learners in progress couldn't be moved to it. Click \"Move them to the live version\" to try again.";
     }
-    moved = n;
   }
 
   logAudit({
@@ -125,7 +125,7 @@ export async function POST(request: NextRequest, { params }: Ctx) {
     .single();
 
   return NextResponse.json(
-    { version: data ? summarize(data) : { id: versionId }, apply_to: applyTo, learners_moved: moved },
+    { version: data ? summarize(data) : { id: versionId }, apply_to: applyTo, learners_moved: moved, ...(warning ? { warning } : {}) },
     { status: 201 }
   );
 }

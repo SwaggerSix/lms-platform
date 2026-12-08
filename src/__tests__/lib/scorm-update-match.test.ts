@@ -40,6 +40,16 @@ describe("findLikelyCourses", () => {
     const m = findLikelyCourses("export.zip", "the art of  presentation", [course({})]);
     expect(m).toHaveLength(1);
   });
+  it("asks which package when only the title matches a multi-package course", () => {
+    const two = course({
+      lessons: [
+        { id: "l1", title: "Part 1", fileName: "p1.zip" },
+        { id: "l2", title: "Part 2", fileName: "p2.zip" },
+      ],
+    });
+    expect(findLikelyCourses("export.zip", "The Art of Presentation", [two])[0].lessonId).toBeNull();
+    expect(findLikelyCourses("p2-2026-12-08.zip", undefined, [two])[0].lessonId).toBe("l2");
+  });
   it("never suggests archived courses, and ignores unrelated ones", () => {
     expect(findLikelyCourses("AOP-100-gC-SCORM12.zip", undefined, [course({ status: "archived" })])).toEqual([]);
     expect(findLikelyCourses("FAC-100-GGS-SCORM12.zip", undefined, [course({})])).toEqual([]);

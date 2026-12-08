@@ -9,7 +9,7 @@ import type { ScormImportTarget } from "@/lib/scorm/client-upload";
 import { findLikelyCourses, type ExistingScormCourse } from "@/lib/scorm/update-match";
 
 type Mode = "update" | "new";
-type Match = ExistingScormCourse & { lessonId: string };
+type Match = ExistingScormCourse & { lessonId: string | null };
 
 function learnersLabel(n: number) {
   return n === 0 ? "no learners in progress" : `${n} ${n === 1 ? "learner" : "learners"} in progress`;
@@ -166,7 +166,14 @@ export default function ScormImportClient({ courses }: { courses: ExistingScormC
                 {question.matches.map((m) => (
                   <button
                     key={m.courseId}
-                    onClick={() => reply({ lessonId: m.lessonId })}
+                    onClick={() => {
+                      if (m.lessonId) return reply({ lessonId: m.lessonId });
+                      // Several packages in that course: cancel this upload and let them pick one.
+                      reply(null);
+                      setMode("update");
+                      setCourseId(m.courseId);
+                      setLessonId("");
+                    }}
                     className="rounded-lg bg-primary-600 px-3 py-2 text-sm font-medium text-white hover:bg-primary-700"
                   >
                     Update “{m.title}” ({learnersLabel(m.inProgress)})

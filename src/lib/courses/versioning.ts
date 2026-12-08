@@ -199,47 +199,88 @@ export async function getCurrentCourseVersionId(
 export const IN_PROGRESS_STATUSES = ["enrolled", "in_progress"] as const;
 
 /**
- * Lessons whose launch URL (for SCORM: which package) differs between the live
- * course and a version snapshot, plus lessons added since. Used to tell an
- * admin "this update isn't live yet" from the server, so the answer survives a
- * page reload.
+ * Lessons that differ between the live course and a version snapshot: a
+ * changed launch URL (for SCORM: a replaced package), a lesson added since, or
+ * a lesson removed since. With no snapshot (a published course whose version
+ * row is missing), every live lesson counts as changed so the update can still
+ * be published. Used to tell an admin "this update isn't live yet" from the
+ * server, so the answer survives a page reload.
  */
 export function lessonsChangedSince(
   live: Array<{ id: string; content_url: string | null }>,
   snapshot: Pick<CourseSnapshot, "modules"> | null | undefined
 ): string[] {
+  if (!snapshot) return live.map((l) => l.id);
   const before = new Map<string, string | null>();
-  for (const m of snapshot?.modules ?? []) for (const l of m.lessons ?? []) before.set(l.id, l.content_url ?? null);
-  return live.filter((l) => !before.has(l.id) || before.get(l.id) !== (l.content_url ?? null)).map((l) => l.id);
+  for (const m of snapshot.modules ?? []) for (const l of m.lessons ?? []) before.set(l.id, l.content_url ?? null);
+  const liveIds = new Set(live.map((l) => l.id));
+  const changed = live.filter((l) => !before.has(l.id) || before.get(l.id) !== (l.content_url ?? null)).map((l) => l.id);
+  const removed = [...before.keys()].filter((id) => !liveIds.has(id));
+  return [...changed, ...removed];
 }
 
 /**
  * Move every learner still taking the course onto the given version. Their
- * progress is kept: it is stored per lesson, and lesson ids don't change when a
- * package is replaced. Completed (and failed/expired) enrollments stay on the
- * version they finished, so completion records keep pointing at what was done.
- * Returns how many enrollments moved, or null on failure.
+ * place and scores are kept: SCORM state is stored per enrollment and lesson,
+ * and lesson ids don't change when a package is replaced. (The new package has
+ * to be able to read the old one's saved state, which a re-export of the same
+ * course can. For a restructured course, publish to new learners only.)
+ *
+ * Unpinned enrollments (course_version_id null: path, approval, invite, shop
+ * and workflow enrollments) are pinned too. They see the live lesson rows, so
+ * leaving them unpinned would show them every later upload before it's
+ * published. Completed, failed and expired enrollments keep the version they
+ * finished, so completion records keep pointing at what was done.
+ *
+ * Server-side updates (one for unpinned rows, one for rows pinned elsewhere),
+ * so it works for any number of learners. Returns how many moved, or null on
+ * failure.
  */
 export async function moveInProgressEnrollments(
   service: SupabaseClient,
   courseId: string,
   versionId: string
 ): Promise<number | null> {
-  const { data: rows, error: readErr } = await service
-    .from("enrollments")
-    .select("id, course_version_id")
-    .eq("course_id", courseId)
-    .in("status", [...IN_PROGRESS_STATUSES]);
-  if (readErr) {
-    console.error("moveInProgressEnrollments read error:", readErr.message);
+  const base = () =>
+    service
+      .from("enrollments")
+      .update({ course_version_id: versionId }, { count: "exact" })
+      .eq("course_id", courseId)
+      .in("status", [...IN_PROGRESS_STATUSES]);
+  const unpinned = await base().is("course_version_id", null);
+  if (unpinned.error) {
+    console.error("moveInProgressEnrollments error:", unpinned.error.message);
     return null;
   }
-  const ids = (rows ?? []).filter((r: any) => r.course_version_id !== versionId).map((r: any) => r.id as string);
-  if (ids.length === 0) return 0;
-  const { error } = await service.from("enrollments").update({ course_version_id: versionId }).in("id", ids);
-  if (error) {
-    console.error("moveInProgressEnrollments error:", error.message);
+  const older = await base().neq("course_version_id", versionId);
+  if (older.error) {
+    console.error("moveInProgressEnrollments error:", older.error.message);
     return null;
   }
-  return ids.length;
+  return (unpinned.count ?? 0) + (older.count ?? 0);
+}
+
+/**
+ * Learners still taking the course: how many see the live version (pinned to it,
+ * or unpinned), and how many are pinned to an older one. Count queries, so the
+ * numbers are right however many learners there are.
+ */
+export async function countInProgressLearners(
+  service: SupabaseClient,
+  courseId: string,
+  currentVersionId: string | null
+): Promise<{ onLive: number; onOlder: number }> {
+  const base = () =>
+    service
+      .from("enrollments")
+      .select("id", { count: "exact", head: true })
+      .eq("course_id", courseId)
+      .in("status", [...IN_PROGRESS_STATUSES]);
+  const { count: total } = await base();
+  let onOlder = 0;
+  if (currentVersionId) {
+    const { count } = await base().not("course_version_id", "is", null).neq("course_version_id", currentVersionId);
+    onOlder = count ?? 0;
+  }
+  return { onLive: (total ?? 0) - onOlder, onOlder };
 }
