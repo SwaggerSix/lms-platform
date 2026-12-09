@@ -17,6 +17,18 @@ copy of the player's source.
 
 ## Change log
 
+**9 Dec 2026 — Leadership Mosaic small-group comments (MOS-100).** The
+product rule changed (privacy notice 2.3): comments from 360 rater groups
+under 3 are never quoted, and a folded pool of 3 or more consenting raters
+can get one "Small groups, combined" AI summary. In MOS-100's `course-data.js`,
+KC-M5-02 (option A and its feedback) and KC-M8-11 (option A) now say "never
+quoted" instead of "withheld". Job aids M2-15, M5-24 and M8-45 were made again
+from the updated screens (surveycraft `handout.js`) and swapped into
+`mos100-job-aids.pdf` (pages 4, 7 and 13). The Jordan Reyes items and exhibits
+are unchanged: that pool is 2, so those comments are still left out. The M2,
+M5 and M9 videos still carry the old narration for five segments; the new
+takes are logged in surveycraft `docs/training/production/narration/`.
+
 **15 Nov 2026 — activities open in the video's place.** When the video pauses
 for an activity, the video is hidden and the activity takes its space
 (growing taller when it needs to); "Continue the video" brings the video back
