@@ -72,7 +72,7 @@ export async function syncGemsEvents(integrationId: string): Promise<GemsSyncRes
     const events = [...searched, ...(await fetchStartedSessions(service, config, searched, result))];
 
     // GEMS instructors are mapped to people once, in the partner portal.
-    const instructors = await loadPortalInstructorMap(service, result);
+    const instructors = await loadPortalInstructorMap(service, (message) => result.errors.push(message));
 
     for (const event of events) {
       try {
@@ -203,12 +203,13 @@ async function fetchStartedSessions(
  * external_id = profile id).
  *
  * Without an active partner_portal integration the map is empty and every
- * session falls back to email matching. A failed portal read is reported on
- * the run (it doesn't fail it): instructors are then matched by email only.
+ * session falls back to email matching. A failed portal read is reported
+ * through onError (it doesn't fail the caller's run): instructors are then
+ * matched by email only. Shared with the GEMS import.
  */
-async function loadPortalInstructorMap(
+export async function loadPortalInstructorMap(
   service: Service,
-  result: GemsSyncResult
+  onError: (message: string) => void
 ): Promise<Map<number, string>> {
   const { data: portal } = await service
     .from("external_integrations")
@@ -224,7 +225,7 @@ async function loadPortalInstructorMap(
   try {
     links = await partnerPortalClient.fetchGemsInstructorLinks(portal.config as PartnerPortalConfig);
   } catch (err) {
-    result.errors.push(
+    onError(
       `Partner portal GEMS instructor mapping unavailable, matching instructors by email only: ${err instanceof Error ? err.message : String(err)}`
     );
     return new Map();
@@ -239,7 +240,7 @@ async function loadPortalInstructorMap(
       .eq("external_source", "partner_portal")
       .in("external_id", profileIds.slice(i, i + 200));
     if (error) {
-      result.errors.push(`Reading portal-synced instructors: ${error.message}`);
+      onError(`Reading portal-synced instructors: ${error.message}`);
       return new Map();
     }
     users.push(...((data ?? []) as { id: string; external_id: string }[]));

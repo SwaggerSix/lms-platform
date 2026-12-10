@@ -358,6 +358,12 @@ export default function EventDetail({ eventId, canEdit }: { eventId: string; can
         </TabsContent>
 
         <TabsContent value="people">
+          {typeof item.gems_instructor_name === "string" && form.instructor_user_id === "" && (
+            <p className="pt-4 text-sm text-gray-600">
+              Instructor in GEMS: {item.gems_instructor_name}. No LMS account is linked to them, so the Instructor
+              field is empty.
+            </p>
+          )}
           <div className={grid}>
             {person("instructor_user_id", "Instructor")}
             {pick("instructor_status", "Instructor status", [

@@ -13,6 +13,7 @@ import { RECORD_CONFIGS } from "@/components/gems/record-configs";
 import EventsList from "@/components/gems/events-list";
 import EventDetail from "@/components/gems/event-detail";
 import AccessAdmin from "@/components/gems/access-admin";
+import ImportAdmin from "@/components/gems/import-admin";
 
 // The GEMS screens against a stand-in API: what they show, what they hide
 // from someone who may only read, and exactly what they send. All data is
@@ -62,7 +63,9 @@ function api(overrides: Record<string, unknown> = {}) {
       const path = input.split("?")[0];
       if (method !== "GET") {
         sent.push({ method, url: input, body: init?.body ? JSON.parse(init.body as string) : undefined });
-        return { ok: true, status: 200, json: async () => ({ item: { id: EVENT, event_code: "2027-015" } }) };
+        // A write is answered by an override keyed "POST /path", else as a saved event.
+        const written = answers[`${method} ${path}`] ?? { item: { id: EVENT, event_code: "2027-015" } };
+        return { ok: true, status: 200, json: async () => written };
       }
       return { ok: path in answers, status: path in answers ? 200 : 404, json: async () => answers[path] ?? { error: "Not found" } };
     })
@@ -275,5 +278,51 @@ describe("access screen", () => {
     await user.click(screen.getByRole("button", { name: "Revoke access" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ method: "DELETE", url: "/api/gems/access?id=g-gems.schedule" });
+  });
+});
+
+describe("import screen", () => {
+  const stats = (created: number, skipped = 0) => ({
+    in_gems: created + skipped, created, updated: 0, unchanged: 0, kept_lms: 0, skipped, gone: 0,
+  });
+  const RESULT = {
+    run_id: null, dry_run: true, status: "completed", issues_not_listed: 0,
+    stats: {
+      division: stats(1), customer: stats(4), customer_division: stats(2, 1), location: stats(3), contact: stats(3), event: stats(12),
+    },
+    issues: ["Customer division (GEMS id 7) was not imported: its customer is not in the LMS"],
+  };
+  const IMPORT = {
+    "/api/gems/import": { runs: [], last_mirror_run: { started_at: "2027-01-05T15:45:00Z", completed_at: null, status: "completed" } },
+    "POST /api/gems/import": RESULT,
+  };
+
+  it("previews without writing: sends a dry run and shows what a run would do", async () => {
+    const sent = api(IMPORT);
+    const user = userEvent.setup();
+    render(<ImportAdmin />);
+    await screen.findByText("The import has not been run yet");
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("Preview: what a run would do")).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "POST", url: "/api/gems/import", body: { dry_run: true } }]);
+    expect(screen.getByText("Nothing was changed.")).toBeInTheDocument();
+    const events = screen.getByRole("row", { name: /Training events/ });
+    expect(within(events).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Training events", "12", "12", "0", "0", "0", "0", "0"]);
+    expect(screen.getByText(/Customer division \(GEMS id 7\) was not imported/)).toBeInTheDocument();
+  });
+
+  it("runs the import only after a confirmation", async () => {
+    const sent = api({ ...IMPORT, "POST /api/gems/import": { ...RESULT, dry_run: false, run_id: "run-1" } });
+    const user = userEvent.setup();
+    render(<ImportAdmin />);
+    await screen.findByText("The import has not been run yet");
+
+    await user.click(screen.getByRole("button", { name: "Run import" }));
+    expect(sent).toHaveLength(0); // nothing until confirmed
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Run import" }));
+    await waitFor(() => expect(sent).toEqual([{ method: "POST", url: "/api/gems/import", body: { dry_run: false } }]));
+    expect(await screen.findByText("This run")).toBeInTheDocument();
   });
 });

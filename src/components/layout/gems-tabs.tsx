@@ -11,13 +11,16 @@ const RECORD_TABS = [
   { label: "Locations", href: "/gems/locations" },
   { label: "Contacts", href: "/gems/contacts" },
 ];
-const ACCESS_TAB = { label: "Access", href: "/gems/access" };
+const ADMIN_TABS = [
+  { label: "Import", href: "/gems/import" },
+  { label: "Access", href: "/gems/access" },
+];
 
 export default function GemsTabs() {
   const permissions = useGemsPermissions() ?? [];
   const tabs = [
     ...(permissions.includes("gems.schedule") || permissions.includes("gems.finance.view") ? RECORD_TABS : []),
-    ...(permissions.includes("gems.admin") ? [ACCESS_TAB] : []),
+    ...(permissions.includes("gems.admin") ? ADMIN_TABS : []),
   ];
   return <SectionTabs tabs={tabs} ariaLabel="GEMS sections" />;
 }

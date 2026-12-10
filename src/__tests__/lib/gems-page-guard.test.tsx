@@ -58,15 +58,17 @@ describe("GEMS tab bar", () => {
     render(<GemsTabs />);
   }
 
-  it("shows a scheduler the record tabs but not Access", async () => {
+  it("shows a scheduler the record tabs but not Import or Access", async () => {
     await renderTabs(["gems.schedule"]);
     expect(await screen.findByRole("link", { name: "Customers" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Import" })).not.toBeInTheDocument();
   });
 
-  it("shows someone who only administers access the Access tab alone", async () => {
+  it("shows someone who only administers GEMS the Import and Access tabs alone", async () => {
     await renderTabs(["gems.admin"]);
     expect(await screen.findByRole("link", { name: "Access" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Import" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Training Events" })).not.toBeInTheDocument();
   });
 
