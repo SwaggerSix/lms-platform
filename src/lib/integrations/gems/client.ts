@@ -27,6 +27,19 @@ export class GemsApiError extends Error {
 }
 
 /**
+ * A 2xx answer from GEMS whose body was not JSON. `html` is true when the
+ * body is a web page: GEMS serves its own app page, with status 200, for an
+ * /api path it does not have, so this is how a missing endpoint shows up.
+ * The message never quotes the body.
+ */
+export class GemsNotJsonError extends Error {
+  constructor(message: string, readonly html: boolean) {
+    super(message);
+    this.name = "GemsNotJsonError";
+  }
+}
+
+/**
  * Parse a .NET ISO date string, treating DateTime.MinValue
  * ("0001-01-01T00:00:00") as null ("not set").
  */
@@ -221,7 +234,18 @@ export class GemsClient {
         response.status
       );
     }
-    return resolveRefs(await response.json()) as T;
+    const body = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      const html = body.trimStart().startsWith("<");
+      throw new GemsNotJsonError(
+        `GEMS API ${init?.method ?? "GET"} ${path} answered with ${html ? "a web page instead of data" : "something that is not JSON"}`,
+        html
+      );
+    }
+    return resolveRefs(parsed) as T;
   }
 
   /**

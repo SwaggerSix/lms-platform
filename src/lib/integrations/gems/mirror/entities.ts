@@ -5,7 +5,10 @@
 // listed in gems-samples/SUMMARY.md. The live API (.NET 8) is newer than
 // the source reviewed, so an endpoint may be missing or renamed: a 404 or
 // 405 is reported on the run as "unavailable", never as a failure, and
-// the rest of the run carries on.
+// the rest of the run carries on. So is GEMS's own app page served with
+// status 200, which is what the live API answers for a path it does not
+// have (AccountsPayableManager, on the first live run), as long as that
+// list has never returned records.
 //
 // Id fields are matched case-insensitively ("cpoid" finds "cpoId"),
 // because the reviewed source and the live API case some names

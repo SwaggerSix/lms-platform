@@ -1,5 +1,5 @@
 import { createServiceClient } from "@/lib/supabase/service";
-import { GemsApiError, GemsClient } from "../client";
+import { GemsApiError, GemsClient, GemsNotJsonError } from "../client";
 import type { GemsConfig } from "../types";
 import { GEMS_EVENT_ENTITY, GEMS_EVENT_ID_FIELD, GEMS_LIST_ENTITIES } from "./entities";
 import {
@@ -129,7 +129,7 @@ export async function mirrorGems(
       try {
         rows = await client.getList(def.path);
       } catch (err) {
-        if (err instanceof GemsApiError && (err.status === 404 || err.status === 405)) {
+        if (await notInThisGems(err, service, integrationId, def.entity)) {
           result.stats[def.entity] = { ...emptyStats(), unavailable: true };
         } else {
           addError(`${def.entity}: ${message(err)}`);
@@ -269,6 +269,34 @@ interface WriteContext {
 }
 
 /** Every mirrored record of one entity, keyed by GEMS id (paged: tables pass 1,000 rows). */
+/**
+ * Whether a failed list read means this GEMS version has no such list, which
+ * is reported as `unavailable` and not as an error.
+ *
+ * 404 and 405 say so outright. A web page with status 200 is what GEMS
+ * serves for an /api path it does not have, but a sign-in or error page
+ * looks the same, so it counts only while the mirror holds nothing for the
+ * list: one that has returned records before and now answers with a page
+ * has broken, and stays an error.
+ */
+async function notInThisGems(
+  err: unknown,
+  service: Service,
+  integrationId: string,
+  entity: string
+): Promise<boolean> {
+  if (err instanceof GemsApiError) return err.status === 404 || err.status === 405;
+  if (!(err instanceof GemsNotJsonError) || !err.html) return false;
+  const { data, error } = await service
+    .from("gems_mirror_records")
+    .select("id")
+    .eq("integration_id", integrationId)
+    .eq("entity", entity)
+    .limit(1);
+  // If the check itself fails, keep the error visible.
+  return !error && (data ?? []).length === 0;
+}
+
 async function loadExisting(
   service: Service,
   integrationId: string,
