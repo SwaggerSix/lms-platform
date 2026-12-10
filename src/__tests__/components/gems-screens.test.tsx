@@ -1,0 +1,279 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+const push = vi.fn();
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/gems/events",
+  useRouter: () => ({ push }),
+}));
+
+import GemsRecords from "@/components/gems/gems-records";
+import { RECORD_CONFIGS } from "@/components/gems/record-configs";
+import EventsList from "@/components/gems/events-list";
+import EventDetail from "@/components/gems/event-detail";
+import AccessAdmin from "@/components/gems/access-admin";
+
+// The GEMS screens against a stand-in API: what they show, what they hide
+// from someone who may only read, and exactly what they send. All data is
+// fictional.
+
+const EVENT = "bbbbbbbb-0000-4000-8000-000000000001";
+const CUSTOMER = { id: "c-1", name: "Example Agency", customer_code: "EXA", city: "Springfield", state: "IL", phone: null, notes: null, is_active: true };
+const PERSON = { id: "u-1", first_name: "Ada", last_name: "Example", email: "ada@example.test", role: "instructor" };
+const REFERENCE = {
+  statuses: [
+    { code: "tentative", label: "Tentative", is_active: true },
+    { code: "scheduled", label: "Scheduled", is_active: true },
+  ],
+  divisions: [],
+  courses: [{ id: "course-1", title: "Sample Course", gems_course_code: "SC-101" }],
+};
+const EVENT_ITEM = {
+  id: EVENT, event_code: "2027-014", status_code: "tentative", event_type: "course",
+  course_id: "course-1", course_product_code: "SC-101", customer_id: "c-1",
+  start_date: "2027-03-01", end_date: "2027-03-02", start_time: "09:00:00", end_time: null,
+  expected_students: 10, length_days: 2, instructor_user_id: "u-1",
+  deliver_materials_by_email: false, deliver_materials_by_print: true,
+  locked: false, archived: false,
+};
+
+interface Sent { method: string; url: string; body: unknown }
+
+/** Stand-in for fetch: answers by URL, and records every write. */
+function api(overrides: Record<string, unknown> = {}) {
+  const sent: Sent[] = [];
+  const answers: Record<string, unknown> = {
+    "/api/gems/me": { permissions: ["gems.schedule"] },
+    "/api/gems/reference": REFERENCE,
+    "/api/gems/people": { people: [PERSON] },
+    "/api/gems/customers": { items: [CUSTOMER], total: 1 },
+    "/api/gems/locations": { items: [], total: 0 },
+    "/api/gems/contacts": { items: [], total: 0 },
+    "/api/gems/events": { items: [{ ...EVENT_ITEM, customer: { id: "c-1", name: "Example Agency" } }], total: 1 },
+    [`/api/gems/events/${EVENT}`]: { item: EVENT_ITEM, status_history: [], ilt_session_ids: [] },
+    "/api/gems/access": { grants: [] },
+    ...overrides,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const path = input.split("?")[0];
+      if (method !== "GET") {
+        sent.push({ method, url: input, body: init?.body ? JSON.parse(init.body as string) : undefined });
+        return { ok: true, status: 200, json: async () => ({ item: { id: EVENT, event_code: "2027-015" } }) };
+      }
+      return { ok: path in answers, status: path in answers ? 200 : 404, json: async () => answers[path] ?? { error: "Not found" } };
+    })
+  );
+  return sent;
+}
+
+beforeEach(() => push.mockReset());
+afterEach(() => vi.unstubAllGlobals());
+
+describe("customers screen", () => {
+  it("lists customers, and offers no New or Edit to someone who may only read", async () => {
+    api();
+    render(<GemsRecords config={RECORD_CONFIGS.customers} canEdit={false} />);
+    expect(await screen.findByText("Example Agency")).toBeInTheDocument();
+    expect(screen.getByText("Springfield, IL")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /new customer/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+
+  it("sends only the fields that changed when a customer is edited", async () => {
+    const sent = api();
+    const user = userEvent.setup();
+    render(<GemsRecords config={RECORD_CONFIGS.customers} canEdit />);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.type(screen.getByLabelText("Phone"), "555-0100");
+    await user.clear(screen.getByLabelText("City"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ method: "PATCH", url: "/api/gems/customers/c-1", body: { phone: "555-0100", city: null } });
+  });
+
+  it("does not send a new customer without a name", async () => {
+    const sent = api();
+    const user = userEvent.setup();
+    render(<GemsRecords config={RECORD_CONFIGS.customers} canEdit />);
+    await user.click(await screen.findByRole("button", { name: /new customer/i }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(sent).toHaveLength(0);
+    await user.type(screen.getByLabelText("Name *"), "Second Agency");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/gems/customers", body: { name: "Second Agency", is_active: true } });
+  });
+});
+
+describe("training events list", () => {
+  it("shows each event with its customer, course, instructor and status", async () => {
+    api();
+    render(<EventsList canEdit={false} />);
+    const link = await screen.findByRole("link", { name: "2027-014" });
+    expect(link).toHaveAttribute("href", `/gems/events/${EVENT}`);
+    const row = link.closest("tr")!;
+    await waitFor(() => expect(within(row).getByText("Sample Course")).toBeInTheDocument());
+    expect(within(row).getByText("Example Agency")).toBeInTheDocument();
+    expect(within(row).getByText("Ada Example")).toBeInTheDocument();
+    expect(within(row).getByText("Tentative")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /new event/i })).not.toBeInTheDocument();
+  });
+
+  it("creates an event with the course's product code and opens it", async () => {
+    const sent = api();
+    const user = userEvent.setup();
+    render(<EventsList canEdit />);
+    await screen.findByRole("link", { name: "2027-014" });
+    await user.click(screen.getByRole("button", { name: /new event/i }));
+    fireEvent.change(screen.getByLabelText("Start date *"), { target: { value: "2027-05-10" } });
+    await user.selectOptions(screen.getByLabelText("Course", { selector: "#new-event-course" }), "course-1");
+    await user.click(screen.getByRole("button", { name: "Create event" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith(`/gems/events/${EVENT}`));
+    expect(sent[0]).toEqual({
+      method: "POST",
+      url: "/api/gems/events",
+      body: {
+        start_date: "2027-05-10",
+        end_date: "2027-05-10", // follows the start date until set
+        event_type: "course",
+        status_code: "tentative",
+        course_id: "course-1",
+        course_product_code: "SC-101",
+      },
+    });
+  });
+});
+
+describe("event page", () => {
+  it("saves only the changed fields, with numbers as numbers", async () => {
+    const sent = api();
+    const user = userEvent.setup();
+    render(<EventDetail eventId={EVENT} canEdit />);
+    const students = await screen.findByLabelText("Expected students");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.clear(students);
+    await user.type(students, "12");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    // start_time came back as 09:00:00 and shows as 09:00; that is not a change.
+    expect(sent[0]).toEqual({ method: "PATCH", url: `/api/gems/events/${EVENT}`, body: { expected_students: 12 } });
+  });
+
+  it("keeps status, lock and archive apart from unsaved edits", async () => {
+    api();
+    const user = userEvent.setup();
+    render(<EventDetail eventId={EVENT} canEdit />);
+    await user.type(await screen.findByLabelText("GEMS product code"), "X");
+    for (const name of ["Change status", "Lock", "Archive"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+  });
+
+  it("disables a locked event's fields and unlocks it with a request of its own", async () => {
+    const sent = api({ [`/api/gems/events/${EVENT}`]: { item: { ...EVENT_ITEM, locked: true }, status_history: [], ilt_session_ids: [] } });
+    const user = userEvent.setup();
+    render(<EventDetail eventId={EVENT} canEdit />);
+    expect(await screen.findByLabelText("Expected students")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Change status" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ locked: false });
+  });
+
+  it("changes status through the status route, with the reason", async () => {
+    const sent = api();
+    const user = userEvent.setup();
+    render(<EventDetail eventId={EVENT} canEdit />);
+    await user.click(await screen.findByRole("button", { name: "Change status" }));
+    const dialog = screen.getByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("New status"), "scheduled");
+    await user.type(within(dialog).getByLabelText(/reason/i), "Confirmed by customer");
+    await user.click(within(dialog).getByRole("button", { name: "Change status" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
+      method: "POST",
+      url: `/api/gems/events/${EVENT}/status`,
+      body: { status_code: "scheduled", reason: "Confirmed by customer" },
+    });
+  });
+
+  it("offers the customer's own and shared locations, and keeps the saved one whoever it belongs to", async () => {
+    const location = (id: string, name: string, customer_id: string | null) => ({
+      id, name, customer_id, location_type: "training", city: null, is_active: true,
+    });
+    api({
+      "/api/gems/locations": {
+        items: [
+          location("l-own", "Agency Room 204", "c-1"),
+          location("l-shared", "Shared Conference Center", null),
+          location("l-other", "Another Customer Site", "c-2"),
+          location("l-saved", "Saved Elsewhere Site", "c-2"),
+        ],
+        total: 4,
+      },
+      [`/api/gems/events/${EVENT}`]: {
+        item: { ...EVENT_ITEM, training_location_id: "l-saved", instructor_user_id: "u-gone" },
+        status_history: [],
+        ilt_session_ids: [],
+      },
+    });
+    const user = userEvent.setup();
+    render(<EventDetail eventId={EVENT} canEdit />);
+    const picker = (await screen.findByLabelText("Training location")) as HTMLSelectElement;
+    await waitFor(() => expect(picker.selectedOptions[0].textContent).toBe("Saved Elsewhere Site"));
+    expect([...picker.options].map((o) => o.textContent)).toEqual([
+      "— None —", "Agency Room 204", "Shared Conference Center", "Saved Elsewhere Site",
+    ]);
+    // Someone who has left is not in the staff list; the field still shows it is filled.
+    await user.click(screen.getByRole("tab", { name: "People" }));
+    const instructor = screen.getByLabelText("Instructor") as HTMLSelectElement;
+    expect(instructor.selectedOptions[0].textContent).toBe("(no longer available)");
+  });
+
+  it("shows the event read-only to someone who may not edit", async () => {
+    api();
+    render(<EventDetail eventId={EVENT} canEdit={false} />);
+    expect(await screen.findByLabelText("Expected students")).toBeDisabled();
+    for (const name of ["Save", "Change status", "Lock", "Archive"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+  });
+});
+
+describe("access screen", () => {
+  const grant = (permission: string) => ({
+    id: `g-${permission}`, user_id: "u-1", permission, reason: null, granted_by: null,
+    granted_at: "2027-01-05T15:00:00Z", revoked_by: null, revoked_at: null, user: PERSON,
+  });
+  const GRANTS = { "/api/gems/access": { grants: [grant("gems.schedule"), grant("gems.admin")] } };
+
+  it("does not offer a GEMS administrator the gems.admin permission to grant or revoke", async () => {
+    api(GRANTS);
+    const user = userEvent.setup();
+    render(<AccessAdmin isSuperAdmin={false} />);
+    await screen.findByText("Administer GEMS");
+    expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: /grant access/i }));
+    const options = within(screen.getByLabelText("Permission")).getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["Schedule events", "View GEMS finance", "Edit GEMS finance"]);
+  });
+
+  it("offers a super admin all four, and revokes after a confirmation", async () => {
+    const sent = api(GRANTS);
+    const user = userEvent.setup();
+    render(<AccessAdmin isSuperAdmin />);
+    await screen.findByText("Administer GEMS");
+    const revokes = screen.getAllByRole("button", { name: "Revoke" });
+    expect(revokes).toHaveLength(2);
+    await user.click(revokes[0]);
+    expect(sent).toHaveLength(0); // nothing until confirmed
+    await user.click(screen.getByRole("button", { name: "Revoke access" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: "DELETE", url: "/api/gems/access?id=g-gems.schedule" });
+  });
+});
