@@ -16,6 +16,17 @@ import type {
 const DOTNET_DATE_MIN = "0001-01-01";
 
 /**
+ * A non-2xx answer from GEMS. The message keeps the "failed: <status>" text
+ * callers already match on; `status` lets new code check it directly.
+ */
+export class GemsApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "GemsApiError";
+  }
+}
+
+/**
  * Parse a .NET ISO date string, treating DateTime.MinValue
  * ("0001-01-01T00:00:00") as null ("not set").
  */
@@ -205,8 +216,9 @@ export class GemsClient {
       headers: { ...(await this.authHeaders()), ...(init?.headers ?? {}) },
     });
     if (!response.ok) {
-      throw new Error(
-        `GEMS API ${init?.method ?? "GET"} ${path} failed: ${response.status} ${response.statusText}`
+      throw new GemsApiError(
+        `GEMS API ${init?.method ?? "GET"} ${path} failed: ${response.status} ${response.statusText}`,
+        response.status
       );
     }
     return resolveRefs(await response.json()) as T;
@@ -269,6 +281,11 @@ export class GemsClient {
   }
 
   // ─── Reference / lookup endpoints (all GET, JSON arrays) ───────
+
+  /** GET any list endpoint (e.g. "/api/SIN"), unwrapped to its rows. */
+  async getList(path: string): Promise<unknown[]> {
+    return asArray<unknown>(await this.request<unknown>(path));
+  }
 
   async getInstructors() {
     return asArray<unknown>(await this.request<unknown>("/api/Instructor"));

@@ -54,6 +54,13 @@ export interface GemsConfig {
    *   delegated: "{api_app_id_uri}/Gems.Access"
    */
   scope?: string;
+  /**
+   * Turns on the read-only GEMS mirror (gems_mirror_* tables). Off unless
+   * set, because the mirror copies customer and billing data into the LMS.
+   */
+  mirror_enabled?: boolean;
+  /** Mirror only: most past events read one by one per run (default 150). */
+  mirror_event_reads_per_run?: number;
 }
 
 // ─── Raw GEMS API shapes (nested objects as returned by /api/*) ──
