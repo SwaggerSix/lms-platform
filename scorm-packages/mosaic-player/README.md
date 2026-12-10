@@ -17,6 +17,15 @@ copy of the player's source.
 
 ## Change log
 
+**10 Dec 2026 — MOS-100 videos carry the new narration.** The five segments
+re-recorded on 9 Dec (M2-09, M5-11, M5-17, M5-26, M9-21) and the changed
+screens (also M2-15, M5-06, M5-24, M8-45) were spliced into `M2`, `M5`, `M9`
+and `M8-part2` with surveycraft `splice_segments.py`; the rest of each video
+is the earlier one, re-encoded. Captions were rebuilt with them. M9 is 2.7 s
+longer, so the pauses after that segment (M9-23, M9-27) moved in
+`MOS-100.times.json` and `activities.js`; M5 is 20.6 s longer and has no
+pauses. `dur` in `course-data.js` was updated for the four videos.
+
 **9 Dec 2026 — Leadership Mosaic small-group comments (MOS-100).** The
 product rule changed (privacy notice 2.3): comments from 360 rater groups
 under 3 are never quoted, and a folded pool of 3 or more consenting raters
@@ -25,8 +34,7 @@ KC-M5-02 (option A and its feedback) and KC-M8-11 (option A) now say "never
 quoted" instead of "withheld". Job aids M2-15, M5-24 and M8-45 were made again
 from the updated screens (surveycraft `handout.js`) and swapped into
 `mos100-job-aids.pdf` (pages 4, 7 and 13). The Jordan Reyes items and exhibits
-are unchanged: that pool is 2, so those comments are still left out. The M2,
-M5 and M9 videos still carry the old narration for five segments; the new
+are unchanged: that pool is 2, so those comments are still left out. The new
 takes are logged in surveycraft `docs/training/production/narration/`.
 
 **15 Nov 2026 — activities open in the video's place.** When the video pauses
