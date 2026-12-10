@@ -32,6 +32,10 @@
       "schedule": "0 */6 * * *"
     },
     {
+      "path": "/api/cron/gems-mirror",
+      "schedule": "45 * * * *"
+    },
+    {
       "path": "/api/cron/partner-portal-sync",
       "schedule": "20 * * * *"
     },
