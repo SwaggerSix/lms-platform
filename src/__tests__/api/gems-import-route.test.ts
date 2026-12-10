@@ -3,11 +3,11 @@ import { NextRequest } from "next/server";
 
 vi.mock("@/lib/auth/authorize", () => ({ authorize: vi.fn() }));
 vi.mock("@/lib/supabase/service", () => ({ createServiceClient: vi.fn() }));
-vi.mock("@/lib/gems/import/run", () => ({ importGems: vi.fn() }));
+vi.mock("@/lib/gems/import/run", () => ({ importGems: vi.fn(), findImportSource: vi.fn() }));
 
 import { authorize } from "@/lib/auth/authorize";
 import { createServiceClient } from "@/lib/supabase/service";
-import { importGems } from "@/lib/gems/import/run";
+import { findImportSource, importGems } from "@/lib/gems/import/run";
 import { GET, POST } from "@/app/api/gems/import/route";
 
 // The GEMS import route: who may preview or run it, and what it passes on.
@@ -75,9 +75,18 @@ describe("GEMS import route", () => {
     expect(await res.json()).toEqual({ error: "There is no active GEMS integration to import from" });
   });
 
-  it("lists earlier runs for a GEMS administrator", async () => {
+  it("lists earlier runs for a GEMS administrator, and says whether the hourly import is on", async () => {
     signIn("manager", ["gems.admin"], [{ id: "run-1", status: "completed" }]);
+    vi.mocked(findImportSource).mockResolvedValue({ integrationId: "int-1", scheduleEnabled: true });
     const body = await (await GET()).json();
-    expect(body).toEqual({ runs: [{ id: "run-1", status: "completed" }], last_mirror_run: null });
+    expect(body).toEqual({ runs: [{ id: "run-1", status: "completed" }], last_mirror_run: null, schedule_enabled: true });
+  });
+
+  it("still lists runs when there is no single GEMS integration to read the schedule from", async () => {
+    signIn("manager", ["gems.admin"], []);
+    vi.mocked(findImportSource).mockRejectedValue(new Error("There is no active GEMS integration to import from"));
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ runs: [], last_mirror_run: null, schedule_enabled: null });
   });
 });

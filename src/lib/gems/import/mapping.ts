@@ -9,8 +9,9 @@ import { getField } from "@/lib/integrations/gems/mirror/plan";
 // mirror) and are matched case-insensitively, as in the mirror.
 //
 // Not imported, and still in the mirror: money and PO fields (Phase 3),
-// customer email, country and sponsor, location mailing addresses and time
-// zones, contact fax numbers, and GEMS's own audit stamps.
+// fax numbers, GEMS's own audit stamps, and an event's logistics manager
+// (GEMS has set none, and the live API does not show which list its id
+// points at, so it is not guessed).
 // ─────────────────────────────────────────────────────────────────
 
 export type Value = string | number | boolean | null;
@@ -103,6 +104,9 @@ export function mapCustomer(row: unknown): Mapped {
       state: text(row, "state"),
       postal_code: text(row, "zipCode"),
       phone: text(row, "contactNo") ?? text(row, "phoneNo"),
+      email: text(row, "email"),
+      country: text(row, "country"),
+      sponsor: text(row, "sponsor"),
       notes: text(row, "notes"),
       is_active: active(row),
     },
@@ -151,6 +155,12 @@ export function mapLocation(row: unknown, ctx: MapContext): Mapped {
       city: text(row, "city"),
       state: text(row, "state"),
       postal_code: text(row, "zipCode") ?? text(row, "zip"),
+      time_zone: text(row, "timeZone"),
+      mailing_address_line1: text(row, "mailingAddress1"),
+      mailing_address_line2: joined([text(row, "mailingAddress2"), text(row, "mailingAddress3")]),
+      mailing_city: text(row, "mailingCity"),
+      mailing_state: text(row, "mailingState"),
+      mailing_postal_code: text(row, "mailingZipCode"),
       is_virtual: getField(row, "isVirtual") === true,
       is_active: active(row),
     },
@@ -249,6 +259,9 @@ export function mapEvent(row: unknown, ctx: MapContext): Mapped {
       division_id: link("division", "divisionId", "division"),
       training_location_id: link("location", "courseLocationId", "training location"),
       training_contact_id: link("contact", "trainingPocId", "training contact"),
+      // GEMS keeps training and shipping contacts in one list (a contact's
+      // type can be "both"), so a shipping contact is looked up the same way.
+      shipping_contact_id: link("contact", "shippingPocId", "shipping contact"),
       start_date: startDate,
       end_date: endDate,
       start_time: gemsTimePart(getField(row, "startTime")),

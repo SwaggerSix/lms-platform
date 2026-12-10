@@ -17,6 +17,11 @@ import type { Row, Value } from "./mapping";
 //
 // A conflict leaves the snapshot where it was, so it is reported on every
 // run until the two values agree again.
+//
+// A column missing from the snapshot is one the import has never set: it
+// was added to the import after the record came in. If the LMS has nothing
+// in it, it is filled from GEMS; if the LMS holds a different value, that
+// value is kept and reported, as for any other field changed on both sides.
 // ─────────────────────────────────────────────────────────────────
 
 export interface MergeResult {
@@ -63,7 +68,7 @@ export function mergeRecord(gems: Row, snapshot: Row | null, current: Row): Merg
       next[column] = gemsValue;
     } else if (known && sameValue(gemsValue, taken)) {
       next[column] = taken as Value;
-    } else if (known && sameValue(lmsValue, taken)) {
+    } else if (known ? sameValue(lmsValue, taken) : (lmsValue ?? null) === null) {
       changes[column] = gemsValue;
       next[column] = gemsValue;
     } else {

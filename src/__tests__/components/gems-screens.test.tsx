@@ -98,6 +98,19 @@ describe("customers screen", () => {
     expect(sent[0]).toEqual({ method: "PATCH", url: "/api/gems/customers/c-1", body: { phone: "555-0100", city: null } });
   });
 
+  it("offers the email, country and sponsor that come from GEMS", async () => {
+    const sent = api();
+    const user = userEvent.setup();
+    render(<GemsRecords config={RECORD_CONFIGS.customers} canEdit />);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.type(screen.getByLabelText("Email"), "office@example.test");
+    await user.type(screen.getByLabelText("Country"), "Exampleland");
+    await user.type(screen.getByLabelText("Sponsor"), "Example Sponsor");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ email: "office@example.test", country: "Exampleland", sponsor: "Example Sponsor" });
+  });
+
   it("does not send a new customer without a name", async () => {
     const sent = api();
     const user = userEvent.setup();
@@ -293,7 +306,10 @@ describe("import screen", () => {
     issues: ["Customer division (GEMS id 7) was not imported: its customer is not in the LMS"],
   };
   const IMPORT = {
-    "/api/gems/import": { runs: [], last_mirror_run: { started_at: "2027-01-05T15:45:00Z", completed_at: null, status: "completed" } },
+    "/api/gems/import": {
+      runs: [], schedule_enabled: false,
+      last_mirror_run: { started_at: "2027-01-05T15:45:00Z", completed_at: null, status: "completed" },
+    },
     "POST /api/gems/import": RESULT,
   };
 
@@ -310,6 +326,24 @@ describe("import screen", () => {
     const events = screen.getByRole("row", { name: /Training events/ });
     expect(within(events).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Training events", "12", "12", "0", "0", "0", "0", "0"]);
     expect(screen.getByText(/Customer division \(GEMS id 7\) was not imported/)).toBeInTheDocument();
+  });
+
+  it("says whether the hourly import is on, and which runs the schedule started", async () => {
+    const pastRun = (id: string, scheduled: boolean) => ({
+      id, scheduled, started_at: "2027-01-05T15:55:00Z", completed_at: "2027-01-05T15:55:20Z", status: "completed", stats: {}, issues: [],
+    });
+    api({ "/api/gems/import": { runs: [pastRun("run-2", true), pastRun("run-1", false)], last_mirror_run: null, schedule_enabled: true } });
+    render(<ImportAdmin />);
+
+    expect(await screen.findByText(/The hourly import is on/)).toBeInTheDocument();
+    const startedBy = screen.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell")[1].textContent);
+    expect(startedBy).toEqual(["Schedule", "A person"]);
+  });
+
+  it("says when the hourly import is off", async () => {
+    api(IMPORT);
+    render(<ImportAdmin />);
+    expect(await screen.findByText(/The hourly import is off/)).toBeInTheDocument();
   });
 
   it("runs the import only after a confirmation", async () => {

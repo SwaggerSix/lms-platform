@@ -61,6 +61,13 @@ export interface GemsConfig {
   mirror_enabled?: boolean;
   /** Mirror only: most past events read one by one per run (default 150). */
   mirror_event_reads_per_run?: number;
+  /**
+   * Turns on the hourly import from the mirror into the LMS's GEMS records
+   * (/api/cron/gems-import). Off unless set, so the first import is one a
+   * GEMS administrator previewed and ran by hand. The import can always be
+   * run from the Import screen, whatever this is set to.
+   */
+  import_schedule_enabled?: boolean;
 }
 
 // ─── Raw GEMS API shapes (nested objects as returned by /api/*) ──

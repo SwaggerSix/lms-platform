@@ -46,13 +46,14 @@ describe("GEMS import mapping", () => {
       mapCustomer({
         customerId: 1, customerName: " ", customerCode: "EXA", address1: "1 Example St", address2: "Suite 2",
         address3: "Floor 3", city: "Exampleton", state: "EX", zipCode: "00001", contactNo: "", phoneNo: "555-0100",
-        isActive: false,
+        email: " office@example.test ", country: "", sponsor: "Example Sponsor", isActive: false,
       })
     );
     expect(mapped.create).toEqual({ gems_id: 1 });
     expect(mapped.fields).toEqual({
       name: "EXA", customer_code: "EXA", address_line1: "1 Example St", address_line2: "Suite 2, Floor 3",
-      city: "Exampleton", state: "EX", postal_code: "00001", phone: "555-0100", notes: null, is_active: false,
+      city: "Exampleton", state: "EX", postal_code: "00001", phone: "555-0100", email: "office@example.test",
+      country: null, sponsor: "Example Sponsor", notes: null, is_active: false,
     });
     expect(mapped.notes).toEqual([]);
     expect(fieldsOf(mapCustomer({ customerId: 2 })).notes).toEqual(["has no name in GEMS"]);
@@ -64,6 +65,22 @@ describe("GEMS import mapping", () => {
     expect(mapped.create).toEqual({ gems_source: "CourseLocation", gems_id: 30, location_type: "training" });
     expect(mapped.fields).toMatchObject({ name: "Example Hall", customer_id: null, is_virtual: false, is_active: true });
     expect(mapped.notes).toEqual(["its customer is not in the LMS"]);
+  });
+
+  it("maps a location's time zone and mailing address", () => {
+    const mapped = fieldsOf(
+      mapLocation(
+        {
+          courseLocationId: 31, name: "Example Annex", timeZone: "ET", mailingAddress1: "PO Box 1", mailingAddress2: "Mail Stop 2",
+          mailingAddress3: "", mailingCity: "Exampleton", mailingState: "EX", mailingZipCode: "00002",
+        },
+        context()
+      )
+    );
+    expect(mapped.fields).toMatchObject({
+      time_zone: "ET", mailing_address_line1: "PO Box 1", mailing_address_line2: "Mail Stop 2", mailing_city: "Exampleton",
+      mailing_state: "EX", mailing_postal_code: "00002", address_line1: null,
+    });
   });
 
   it("splits a contact's one name and takes its customer from its location", () => {
@@ -104,6 +121,8 @@ describe("GEMS import mapping", () => {
     expect(Object.keys(mapped.fields).some((k) => /fee|invoice|expense/i.test(k))).toBe(false);
     expect(mapped.notes).toEqual([]);
     expect(fieldsOf(mapEvent({ ...event, instructorId: 5 }, context())).fields.instructor_user_id).toBe("user-5");
+    expect(mapped.fields.shipping_contact_id).toBeNull();
+    expect(fieldsOf(mapEvent({ ...event, shippingPocId: 9 }, context())).fields.shipping_contact_id).toBe("contact-9");
   });
 
   it("notes links the LMS cannot follow and imports them empty", () => {
@@ -158,6 +177,18 @@ describe("GEMS import merge", () => {
     expect(result.snapshot).toEqual({ a: "same" });
   });
 
+  it("fills a column added to the import later only where the LMS has nothing in it", () => {
+    // The snapshot predates `email` and `country`: the import has never set them.
+    const result = mergeRecord(
+      { name: "Same", email: "office@example.test", country: "Exampleland" },
+      { name: "Same" },
+      { name: "Same", email: null, country: "Typed In The LMS" }
+    );
+    expect(result.changes).toEqual({ email: "office@example.test" });
+    expect(result.conflicts).toEqual(["country"]);
+    expect(result.snapshot).toEqual({ name: "Same", email: "office@example.test" });
+  });
+
   it("reports no snapshot change when nothing moved", () => {
     const result = mergeRecord({ a: 1, b: null }, { a: 1, b: null }, { a: 1, b: null });
     expect(result).toMatchObject({ changes: {}, conflicts: [], snapshotChanged: false });
@@ -193,6 +224,7 @@ function memoryDb(seed: Record<string, Table>) {
     let orderBy: string | null = null;
     let descending = false;
     let window: [number, number] | null = null;
+    let columns = "";
 
     const run = (): { data: unknown; error: { code?: string; message: string } | null } => {
       if (op === "insert") {
@@ -239,11 +271,24 @@ function memoryDb(seed: Record<string, Table>) {
         out.sort((a, b) => (a[column]! < b[column]! ? -1 : a[column]! > b[column]! ? 1 : 0) * (descending ? -1 : 1));
       }
       if (window) out = out.slice(window[0], window[1] + 1);
+      // "config->flag" comes back as a column named after the key.
+      const picked = columns.split(",").map((c) => c.trim()).filter((c) => /^\w+->\w+$/.test(c));
+      if (picked.length > 0) {
+        out = out.map((row) => ({
+          ...row,
+          ...Object.fromEntries(
+            picked.map((c) => {
+              const [base, key] = c.split("->");
+              return [key, (row[base] as Record<string, unknown> | null)?.[key] ?? null];
+            })
+          ),
+        }));
+      }
       return { data: out, error: null };
     };
 
     const builder = {
-      select: () => builder,
+      select: (selected = "") => ((columns = selected), builder),
       insert: (values: Record<string, unknown>[] | Record<string, unknown>) => ((op = "insert"), (payload = [values].flat()), builder),
       update: (values: Record<string, unknown>) => ((op = "update"), (payload = [values]), builder),
       upsert: (values: Record<string, unknown>[], opts: { onConflict: string }) => (
@@ -300,11 +345,11 @@ function seed() {
     users: [{ id: "user-5", email: "linked@example.test" }],
     gems_mirror_records: [
       mirrored("Division", 2, { divisionId: 2, divisionDescription: "Example Division", divisionAbbreviation: "EXD", isActive: true }),
-      mirrored("Customer", 1, { customerId: 1, customerName: "Example Agency A", customerCode: "EXA", city: "Exampleton", contactNo: "555-0100", isActive: true }),
+      mirrored("Customer", 1, { customerId: 1, customerName: "Example Agency A", customerCode: "EXA", city: "Exampleton", contactNo: "555-0100", email: "office@example.test", isActive: true }),
       mirrored("Customer", 3, { customerId: 3, customerName: "Former Agency", customerCode: "FRM", isActive: true }, true),
       mirrored("CustomerDivision", 6, { customerDivisionId: 6, customerId: 1, divisionDescription: "Example Office", divisionAbbreviation: "EO", isActive: true }),
       mirrored("CustomerDivision", 7, { customerDivisionId: 7, customerId: null, divisionDescription: "Orphan Office", isActive: true }),
-      mirrored("CourseLocation", 30, { courseLocationId: 30, name: "Example Hall", customerId: 1, city: "Exampleton", isActive: true }),
+      mirrored("CourseLocation", 30, { courseLocationId: 30, name: "Example Hall", customerId: 1, city: "Exampleton", timeZone: "ET", mailingAddress1: "PO Box 1", isActive: true }),
       mirrored("CourseLocationPoc", 8, { courseLocationPocId: 8, courseLocationId: 30, name: "Pat Example", pocType: "both", emailAddress: "pat@example.test", isActive: true }),
       mirrored("CourseProduct", 7, { courseProductId: 7, productCode: "EX-101", productDescription: "Example Course" }),
       mirrored("Instructor", 4, { instructorId: 4, fullName: "Example Instructor", email: "nobody@example.test" }),
@@ -365,11 +410,15 @@ describe("importGems", () => {
       instructor_user_id: null, gems_instructor_id: 4, gems_instructor_name: "Example Instructor",
     });
     expect(lmsRow(db, "gems_contacts", 8)).toMatchObject({ customer_id: customer.id, gems_source: "CourseLocationPoc" });
+    expect(customer).toMatchObject({ email: "office@example.test", country: null });
+    expect(lmsRow(db, "gems_locations", 30)).toMatchObject({ time_zone: "ET", mailing_address_line1: "PO Box 1" });
     // An instructor whose GEMS email matches an LMS user is linked to them.
     expect(lmsRow(db, "gems_training_events", 51).instructor_user_id).toBe("user-5");
 
     expect(db.tables.gems_import_snapshots).toHaveLength(7);
-    expect(db.tables.gems_import_runs[0]).toMatchObject({ status: "completed", started_by: "user-admin", issues: result.issues });
+    expect(db.tables.gems_import_runs[0]).toMatchObject({
+      status: "completed", started_by: "user-admin", scheduled: false, issues: result.issues,
+    });
   });
 
   it("changes nothing when run again", async () => {
@@ -431,6 +480,22 @@ describe("importGems", () => {
 
     customer.city = "Changed In GEMS";
     expect((await run(db)).stats.customer).toMatchObject({ kept_lms: 0, unchanged: 1 });
+  });
+
+  it("fills a field added to the import later on records imported before it", async () => {
+    const db = seed();
+    await run(db);
+    // As the customer stood before the import knew about `email`.
+    const customer = lmsRow(db, "gems_customers", 1);
+    customer.email = null;
+    const snapshot = db.tables.gems_import_snapshots.find((r) => r.target === "customer" && r.record_id === customer.id)!;
+    delete (snapshot.snapshot as Row).email;
+
+    const result = await run(db);
+    expect(result.stats.customer).toMatchObject({ updated: 1, kept_lms: 0 });
+    expect(result.issues.filter((i) => i.startsWith("Customer (GEMS id 1)"))).toEqual([]);
+    expect(customer.email).toBe("office@example.test");
+    expect((await run(db)).stats.customer).toMatchObject({ updated: 0, unchanged: 1 });
   });
 
   it("changes an event's status through the status function, so it is recorded", async () => {
@@ -503,6 +568,21 @@ describe("importGems", () => {
     expect(db.tables.gems_customers ?? []).toEqual([]);
 
     expect((await run(db)).stats.event).toMatchObject({ created: 2 });
+  });
+
+  it("runs on the schedule only when the schedule is turned on", async () => {
+    const db = seed();
+    vi.mocked(createServiceClient).mockReturnValue(db.client as never);
+    const scheduled = () => importGems({ dryRun: false, userId: null, scheduled: true, now: new Date("2031-01-10T12:55:00Z") });
+
+    expect(await scheduled()).toMatchObject({ status: "skipped", reason: "The scheduled GEMS import is not turned on" });
+    expect(db.writes).toEqual([]);
+
+    db.tables.external_integrations[0].config = { import_schedule_enabled: true };
+    const result = await scheduled();
+    expect(result.status).toBe("completed");
+    expect(result.stats.event).toMatchObject({ created: 2 });
+    expect(db.tables.gems_import_runs[0]).toMatchObject({ scheduled: true, started_by: null, status: "completed" });
   });
 
   it("refuses to guess between two GEMS integrations", async () => {

@@ -16,6 +16,13 @@ const ADDRESS: FieldDef[] = [
   { key: "state", label: "State" },
   { key: "postal_code", label: "Postal code" },
 ];
+const MAILING_ADDRESS: FieldDef[] = [
+  { key: "mailing_address_line1", label: "Mailing address line 1" },
+  { key: "mailing_address_line2", label: "Mailing address line 2" },
+  { key: "mailing_city", label: "Mailing city" },
+  { key: "mailing_state", label: "Mailing state" },
+  { key: "mailing_postal_code", label: "Mailing postal code" },
+];
 const ACTIVE: FieldDef = { key: "is_active", label: "Active", type: "checkbox", initial: true };
 
 export const RECORD_CONFIGS = {
@@ -34,7 +41,10 @@ export const RECORD_CONFIGS = {
       { key: "name", label: "Name", required: true },
       { key: "customer_code", label: "Customer code" },
       ...ADDRESS,
+      { key: "country", label: "Country" },
       { key: "phone", label: "Phone" },
+      { key: "email", label: "Email" },
+      { key: "sponsor", label: "Sponsor" },
       { key: "notes", label: "Notes", type: "textarea" },
       ACTIVE,
     ],
@@ -68,6 +78,8 @@ export const RECORD_CONFIGS = {
       },
       { key: "customer_id", label: "Customer", type: "select", options: "customers" },
       ...ADDRESS,
+      { key: "time_zone", label: "Time zone" },
+      ...MAILING_ADDRESS,
       { key: "is_virtual", label: "Virtual (no physical address)", type: "checkbox", initial: false },
       { key: "notes", label: "Notes", type: "textarea" },
       ACTIVE,

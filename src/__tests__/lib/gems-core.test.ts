@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { GEMS_PERMISSIONS, hasAnyGemsPermission, resolveGemsPermissions } from "@/lib/gems/permissions";
 import {
   gemsContactCreateSchema,
+  gemsCustomerUpdateSchema,
   gemsEventCreateSchema,
   gemsEventStatusSchema,
   gemsEventUpdateSchema,
@@ -85,6 +86,19 @@ describe("other schemas", () => {
     expect(gemsLocationCreateSchema.safeParse({ name: "Example Training Room", location_type: "training" }).success).toBe(true);
     expect(gemsLocationCreateSchema.safeParse({ name: "Example", location_type: "warehouse" }).success).toBe(false);
     expect(gemsLocationCreateSchema.safeParse({ name: "  ", location_type: "venue" }).success).toBe(false);
+  });
+
+  it("takes the fields GEMS holds for a customer and a location, and nothing unknown", () => {
+    // A customer's email is plain text: GEMS holds values there that are not addresses.
+    expect(gemsCustomerUpdateSchema.safeParse({ email: "see notes", country: "Exampleland", sponsor: null }).success).toBe(true);
+    expect(gemsCustomerUpdateSchema.safeParse({ fax: "555-0100" }).success).toBe(false);
+    expect(
+      gemsLocationCreateSchema.safeParse({
+        name: "Example Annex", location_type: "training", time_zone: "ET", mailing_address_line1: "PO Box 1",
+        mailing_city: "Exampleton", mailing_state: "EX", mailing_postal_code: "00002",
+      }).success
+    ).toBe(true);
+    expect(gemsLocationCreateSchema.safeParse({ name: "Example", location_type: "training", mailing_country: "X" }).success).toBe(false);
   });
 
   it("needs a name or an email for a contact", () => {
