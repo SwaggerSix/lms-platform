@@ -41,3 +41,8 @@ next-env.d.ts
 scripts/guide-images/
 scripts/generate-*.js
 *.docx
+
+# GEMS captures (events.json, attendees.json, exports) can hold real
+# customer and billing data. Only the schema notes are committed.
+gems-samples/*
+!gems-samples/SUMMARY.md
