@@ -40,6 +40,13 @@ export interface EntityStats {
   missing: number;
   /** Rows GEMS returned without an id; reported, not stored. */
   without_id?: number;
+  /**
+   * Only for records read from inside another record (PO lines inside a
+   * PO): how many of those parent rows carried a list of them, empty or
+   * not. 0 means GEMS's list of the parents does not send them at all, so
+   * they have to be read some other way.
+   */
+  parents_with_list?: number;
   /** The endpoint answered 404/405: not in this GEMS version. */
   unavailable?: boolean;
 }
@@ -142,13 +149,17 @@ export async function mirrorGems(
         }
         continue;
       }
-      const { records, withoutId } = rowsToRecords(def.entity, def.idField, rows, def.children);
+      const { records, withoutId, parentsWithList } = rowsToRecords(def.entity, def.idField, rows, def.children);
       for (const [entity, list] of records) {
         try {
           const existing = await loadExisting(service, integrationId, entity);
           const plan = planChanges(existing, list, { complete: true });
           await applyPlan(ctx, plan);
-          result.stats[entity] = statsFor(list.length, plan, withoutId.get(entity));
+          const inParents = parentsWithList.get(entity);
+          result.stats[entity] = {
+            ...statsFor(list.length, plan, withoutId.get(entity)),
+            ...(inParents === undefined ? {} : { parents_with_list: inParents }),
+          };
         } catch (err) {
           addError(`${entity}: ${message(err)}`);
         }

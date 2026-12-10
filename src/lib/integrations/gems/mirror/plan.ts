@@ -90,19 +90,40 @@ export function toRecord(entity: string, gemsId: string, row: unknown, withEvent
 }
 
 /**
+ * A list nested inside a GEMS row, or null when the row carries none.
+ * GEMS writes a nested list as `{ "$values": [...] }` rather than as a
+ * bare array (.NET reference preservation), and that wrapper is still
+ * there after the client has resolved the response's references. Reading
+ * only bare arrays is why the first live runs mirrored 253 purchase
+ * orders and none of their lines.
+ */
+function nestedList(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== "object") return null;
+  const wrapped = (value as Record<string, unknown>).$values;
+  return Array.isArray(wrapped) ? wrapped : null;
+}
+
+/**
  * GEMS rows to mirror records. Rows without an id are counted, not
  * guessed at: the run reports them so nothing is silently skipped.
- * Children (e.g. PO lines inside a PO) come back under their own entity.
+ * Children (e.g. PO lines inside a PO) come back under their own entity,
+ * with a count of the parent rows that carried a list of them at all, so
+ * a run can tell "GEMS sent no lines" from "this list never has them".
  */
 export function rowsToRecords(
   entity: string,
   idField: string,
   rows: readonly unknown[],
   children: readonly GemsMirrorChild[] = []
-): { records: Map<string, MirrorRecord[]>; withoutId: Map<string, number> } {
+): { records: Map<string, MirrorRecord[]>; withoutId: Map<string, number>; parentsWithList: Map<string, number> } {
   const records = new Map<string, MirrorRecord[]>([[entity, []]]);
   const withoutId = new Map<string, number>();
-  for (const c of children) records.set(c.entity, []);
+  const parentsWithList = new Map<string, number>();
+  for (const c of children) {
+    records.set(c.entity, []);
+    parentsWithList.set(c.entity, 0);
+  }
 
   const add = (name: string, field: string, row: unknown) => {
     const id = readId(row, field);
@@ -116,11 +137,13 @@ export function rowsToRecords(
   for (const row of rows) {
     add(entity, idField, row);
     for (const c of children) {
-      const list = getField(row, c.key);
-      if (Array.isArray(list)) for (const child of list) add(c.entity, c.idField, child);
+      const list = nestedList(getField(row, c.key));
+      if (list === null) continue;
+      parentsWithList.set(c.entity, parentsWithList.get(c.entity)! + 1);
+      for (const child of list) add(c.entity, c.idField, child);
     }
   }
-  return { records, withoutId };
+  return { records, withoutId, parentsWithList };
 }
 
 export interface ChangePlan {

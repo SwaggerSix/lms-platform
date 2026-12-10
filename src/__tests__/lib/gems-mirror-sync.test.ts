@@ -120,6 +120,47 @@ describe("mirrorGems", () => {
     expect(result).toMatchObject({ status: "skipped", reason: expect.stringContaining("in progress") });
   });
 
+  it("mirrors purchase order lines from GEMS's own JSON, and says how many POs carried a list", async () => {
+    const fake = fakeService(standardResponder());
+    vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+    // Exactly as .NET writes it: every object tagged "$id", every list wrapped in "$values".
+    const poList = (pos: unknown[]) => ({ $id: "1", $values: pos });
+    vi.stubGlobal(
+      "fetch",
+      gemsFetch({
+        "/api/CustomerPO": poList([
+          {
+            $id: "2", cpoId: 1, cpocode: "PO-A",
+            customersPodetails: { $id: "3", $values: [{ $id: "4", cpodetailId: 10, qty: 2 }, { $id: "5", cpodetailId: 11, qty: 1 }] },
+          },
+          { $id: "6", cpoId: 2, cpocode: "PO-B", customersPodetails: { $id: "7", $values: [] } },
+        ]),
+      })
+    );
+
+    const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+    expect(result.errors).toEqual([]);
+    expect(result.stats.CustomersPo).toMatchObject({ fetched: 2, created: 2 });
+    expect(result.stats.CustomersPo).not.toHaveProperty("parents_with_list");
+    expect(result.stats.CustomersPodetail).toMatchObject({ fetched: 2, created: 2, parents_with_list: 2 });
+    const written = fake.rpcs.flatMap((r) => r.args.p_records as Array<Record<string, unknown>>);
+    const lines = written.filter((r) => r.entity === "CustomersPodetail");
+    expect(lines.map((l) => l.gems_id).sort()).toEqual(["10", "11"]);
+    expect(lines.find((l) => l.gems_id === "10")!.payload).toEqual({ cpodetailId: 10, qty: 2 });
+  });
+
+  it("reports a purchase order list that carries no line lists at all", async () => {
+    const fake = fakeService(standardResponder());
+    vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+    vi.stubGlobal("fetch", gemsFetch({ "/api/CustomerPO": { $id: "1", $values: [{ $id: "2", cpoId: 1 }, { $id: "3", cpoId: 2 }] } }));
+
+    const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+    expect(result.stats.CustomersPo).toMatchObject({ fetched: 2 });
+    expect(result.stats.CustomersPodetail).toMatchObject({ fetched: 0, parents_with_list: 0 });
+  });
+
   it("mirrors lists, upcoming events and past events, and records the run", async () => {
     const fake = fakeService(standardResponder());
     vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
