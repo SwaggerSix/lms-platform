@@ -104,6 +104,28 @@ describe("rowsToRecords", () => {
     expect(withoutId.get("CustomersPo")).toBe(1);
     expect(withoutId.get("CustomersPodetail")).toBe(1);
   });
+
+  it("reads child rows from the list wrapper GEMS writes, and counts the parents that carried a list", () => {
+    const { records, parentsWithList } = rowsToRecords(
+      "CustomersPo",
+      "cpoid",
+      [
+        // As the client hands rows on: "$id" tags gone, nested lists still wrapped in "$values".
+        { cpoId: 1, customersPoDetails: { $values: [{ cpodetailId: 10, qty: 2 }, { cpodetailId: 11 }] } },
+        { cpoId: 2, customersPodetails: { $values: [] } },
+        { cpoId: 3, customersPodetails: null },
+        { cpoId: 4 },
+        { cpoId: 5, customersPodetails: { note: "not a list" } },
+      ],
+      [{ key: "customersPodetails", entity: "CustomersPodetail", idField: "cpodetailId" }]
+    );
+    expect(records.get("CustomersPo")!.map((r) => r.gemsId)).toEqual(["1", "2", "3", "4", "5"]);
+    expect(records.get("CustomersPodetail")!.map((r) => r.gemsId)).toEqual(["10", "11"]);
+    expect(records.get("CustomersPodetail")![0].payload).toEqual({ cpodetailId: 10, qty: 2 });
+    // PO 1 (two lines) and PO 2 (an empty list) carried a list; the others did not.
+    expect(parentsWithList.get("CustomersPodetail")).toBe(2);
+    expect(parentsWithList.has("CustomersPo")).toBe(false);
+  });
 });
 
 describe("planChanges", () => {
