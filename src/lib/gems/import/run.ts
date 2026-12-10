@@ -26,6 +26,10 @@ import { mergeRecord } from "./merge";
 // customer divisions, locations, contacts, then events.
 //
 // A dry run does all the reading and deciding and writes nothing.
+//
+// A GEMS administrator can run it from the Import screen at any time. The
+// hourly schedule (/api/cron/gems-import) runs it only when the GEMS
+// integration's config has import_schedule_enabled: true.
 // ─────────────────────────────────────────────────────────────────
 
 type Service = ReturnType<typeof createServiceClient>;
@@ -258,11 +262,20 @@ async function loadLookups(
   };
 }
 
-/** The one active GEMS integration whose mirror the import reads. */
-async function findIntegration(service: Service): Promise<string> {
+export interface ImportSource {
+  integrationId: string;
+  /** Whether the hourly scheduled import is turned on. */
+  scheduleEnabled: boolean;
+}
+
+/**
+ * The one active GEMS integration whose mirror the import reads. Only its
+ * id and the schedule flag are read, never the stored GEMS credentials.
+ */
+export async function findImportSource(service: Service): Promise<ImportSource> {
   const { data, error } = await service
     .from("external_integrations")
-    .select("id")
+    .select("id, config->import_schedule_enabled")
     .eq("provider", "gems")
     .eq("is_active", true)
     .limit(2);
@@ -270,13 +283,16 @@ async function findIntegration(service: Service): Promise<string> {
   if (!data || data.length === 0) throw new Error("There is no active GEMS integration to import from");
   // LMS records carry only GEMS's own key, so two GEMS systems cannot be told apart.
   if (data.length > 1) throw new Error("There is more than one active GEMS integration; the import needs exactly one");
-  return data[0].id as string;
+  const row = data[0] as unknown as { id: string; import_schedule_enabled: unknown };
+  return { integrationId: row.id, scheduleEnabled: row.import_schedule_enabled === true };
 }
 
 export interface ImportOptions {
   dryRun: boolean;
   /** Who started the run; recorded on the run and on status changes. */
   userId: string | null;
+  /** Started by the hourly schedule: goes ahead only when the schedule is turned on. */
+  scheduled?: boolean;
   now?: Date;
   timeBudgetMs?: number;
 }
@@ -298,7 +314,10 @@ export async function importGems(options: ImportOptions): Promise<GemsImportResu
     else result.issues_not_listed++;
   };
 
-  const integrationId = await findIntegration(service);
+  const { integrationId, scheduleEnabled } = await findImportSource(service);
+  if (options.scheduled && !scheduleEnabled) {
+    return { ...result, status: "skipped", reason: "The scheduled GEMS import is not turned on" };
+  }
 
   if (!options.dryRun) {
     // One writing run at a time.
@@ -313,7 +332,12 @@ export async function importGems(options: ImportOptions): Promise<GemsImportResu
     }
     const { data: run, error } = await service
       .from("gems_import_runs")
-      .insert({ started_by: options.userId, started_at: now.toISOString(), status: "running" })
+      .insert({
+        started_by: options.userId,
+        started_at: now.toISOString(),
+        status: "running",
+        scheduled: options.scheduled === true,
+      })
       .select("id")
       .single();
     if (error || !run) throw new Error(`Could not start a GEMS import run: ${error?.message ?? "no row"}`);

@@ -92,7 +92,12 @@ const customerFields = {
   customer_code: optionalText(50),
   division_id: optionalId,
   ...address,
+  country: optionalText(100),
   phone: optionalText(50),
+  // Plain text, not a checked email address: GEMS holds values here that
+  // are not one, and a customer imported with such a value must stay editable.
+  email: optionalText(254),
+  sponsor: optionalText(200),
   notes: optionalText(5000),
   is_active: z.boolean().optional(),
 };
@@ -103,6 +108,12 @@ const locationType = z.enum(["training", "offsite", "venue", "shipping"]);
 const locationFields = {
   customer_id: optionalId,
   ...address,
+  time_zone: optionalText(64),
+  mailing_address_line1: optionalText(200),
+  mailing_address_line2: optionalText(200),
+  mailing_city: optionalText(100),
+  mailing_state: optionalText(50),
+  mailing_postal_code: optionalText(20),
   is_virtual: z.boolean().optional(),
   notes: optionalText(5000),
   is_active: z.boolean().optional(),

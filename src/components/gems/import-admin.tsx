@@ -39,6 +39,8 @@ interface ImportResult {
 
 interface PastRun {
   id: string;
+  /** Started by the hourly schedule rather than by a person. */
+  scheduled: boolean;
   started_at: string;
   completed_at: string | null;
   status: string;
@@ -49,6 +51,8 @@ interface PastRun {
 interface Overview {
   runs: PastRun[];
   last_mirror_run: { started_at: string; completed_at: string | null; status: string } | null;
+  /** Whether the hourly import is turned on; null when it cannot be told. */
+  schedule_enabled: boolean | null;
 }
 
 const RECORD_TYPES: Array<{ key: string; label: string }> = [
@@ -148,6 +152,13 @@ export default function ImportAdmin() {
           ? `GEMS was last copied ${formatDateTime(mirror.started_at)}. The import uses that copy.`
           : "GEMS has not been copied into the LMS yet, so there is nothing to import."}
       </p>
+      {overview && overview.schedule_enabled !== null && (
+        <p className="mt-1 text-sm text-gray-600">
+          {overview.schedule_enabled
+            ? "The hourly import is on: the import also runs by itself each hour, after GEMS is copied."
+            : "The hourly import is off: the import runs only when it is started here."}
+        </p>
+      )}
 
       {result && result.status !== "skipped" && (
         <section className="mt-8" aria-label="Result">
@@ -222,6 +233,7 @@ export default function ImportAdmin() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Started</TableHead>
+                  <TableHead>Started by</TableHead>
                   <TableHead>Result</TableHead>
                   <TableHead className="text-right">Created</TableHead>
                   <TableHead className="text-right">Updated</TableHead>
@@ -234,6 +246,7 @@ export default function ImportAdmin() {
                 {overview.runs.map((run) => (
                   <TableRow key={run.id}>
                     <TableCell className="whitespace-nowrap">{formatDateTime(run.started_at)}</TableCell>
+                    <TableCell>{run.scheduled ? "Schedule" : "A person"}</TableCell>
                     <TableCell>
                       <StatusBadge status={run.status} />
                     </TableCell>

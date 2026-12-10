@@ -3,9 +3,10 @@ import { z } from "zod";
 import { createServiceClient } from "@/lib/supabase/service";
 import { authorizeGems } from "@/lib/gems/authorize-gems";
 import { dbErrorResponse, jsonError, readBody } from "@/lib/gems/http";
-import { importGems } from "@/lib/gems/import/run";
+import { findImportSource, importGems } from "@/lib/gems/import/run";
 
-// GET  /api/gems/import   recent import runs, and when the mirror last ran
+// GET  /api/gems/import   recent import runs, when the mirror last ran, and
+//                         whether the hourly import is turned on
 // POST /api/gems/import   { dry_run } preview or run the import from the mirror
 //
 // Needs gems.admin: a run fills the GEMS tables everyone with GEMS access
@@ -21,10 +22,10 @@ export async function GET() {
   if (!auth.authorized) return jsonError(auth.error, auth.status);
 
   const service = createServiceClient();
-  const [runs, mirror] = await Promise.all([
+  const [runs, mirror, schedule] = await Promise.all([
     service
       .from("gems_import_runs")
-      .select("id, started_by, started_at, completed_at, status, stats, issues")
+      .select("id, started_by, scheduled, started_at, completed_at, status, stats, issues")
       .order("started_at", { ascending: false })
       .limit(10),
     service
@@ -33,10 +34,19 @@ export async function GET() {
       .order("started_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
+    // Null when there is no single GEMS integration to import from.
+    findImportSource(service).then(
+      (source) => source.scheduleEnabled,
+      () => null
+    ),
   ]);
   if (runs.error) return dbErrorResponse("GEMS import runs", runs.error);
   if (mirror.error) return dbErrorResponse("GEMS mirror runs", mirror.error);
-  return NextResponse.json({ runs: runs.data ?? [], last_mirror_run: mirror.data ?? null });
+  return NextResponse.json({
+    runs: runs.data ?? [],
+    last_mirror_run: mirror.data ?? null,
+    schedule_enabled: schedule,
+  });
 }
 
 export async function POST(request: NextRequest) {
