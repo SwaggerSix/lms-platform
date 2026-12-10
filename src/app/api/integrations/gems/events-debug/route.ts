@@ -5,8 +5,14 @@ import { getAccessToken } from "@/lib/integrations/gems/auth";
 import type { GemsConfig } from "@/lib/integrations/gems/types";
 
 // GET /api/integrations/gems/events-debug?filter=<json>
-// Admin diagnostic: posts a filter to GEMS /api/TrainingEvent and echoes the
-// raw response shape so we can see why the sync is returning zero events.
+// Super-admin diagnostic: posts a filter to GEMS /api/TrainingEvent and echoes
+// the response's shape so we can see why the sync is returning zero events.
+//
+// Why super_admin only, and why no whole event in the response: a GEMS event
+// carries customer, invoice and expense figures. The GEMS integration is not
+// scoped to a tenant, so any admin could otherwise read every customer's
+// billing data here. Field names (first_event_keys) and the three nested
+// objects the sync maps are enough to debug the mapping.
 //
 // Examples:
 //   /api/integrations/gems/events-debug
@@ -18,7 +24,7 @@ import type { GemsConfig } from "@/lib/integrations/gems/types";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const auth = await authorize("admin");
+  const auth = await authorize("super_admin");
   if (!auth.authorized) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -132,7 +138,6 @@ export async function GET(request: NextRequest) {
         firstEvent && typeof firstEvent === "object"
           ? (firstEvent as Record<string, unknown>).courseLocation
           : null,
-      first_event_sample: firstEvent,
     });
   } catch (err) {
     return NextResponse.json(
