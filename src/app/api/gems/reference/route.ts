@@ -5,7 +5,8 @@ import { dbErrorResponse, jsonError } from "@/lib/gems/http";
 
 // GET /api/gems/reference
 // The short lists the event screens need for their dropdowns: event
-// statuses and GEMS divisions. Any GEMS permission may read them.
+// statuses, GEMS divisions and LMS courses (with their GEMS product code).
+// Any GEMS permission may read them.
 export const dynamic = "force-dynamic";
 
 export async function GET() {
@@ -13,11 +14,21 @@ export async function GET() {
   if (!auth.authorized) return jsonError(auth.error, auth.status);
 
   const service = createServiceClient();
-  const [statuses, divisions] = await Promise.all([
+  const [statuses, divisions, courses] = await Promise.all([
     service.from("gems_event_statuses").select("code, label, sort_order, is_active").order("sort_order"),
     service.from("gems_divisions").select("id, name, abbreviation, is_active").order("name"),
+    service.from("courses").select("id, title, metadata").order("title").limit(1000),
   ]);
   if (statuses.error) return dbErrorResponse("GEMS statuses", statuses.error);
   if (divisions.error) return dbErrorResponse("GEMS divisions", divisions.error);
-  return NextResponse.json({ statuses: statuses.data ?? [], divisions: divisions.data ?? [] });
+  if (courses.error) return dbErrorResponse("GEMS courses", courses.error);
+  return NextResponse.json({
+    statuses: statuses.data ?? [],
+    divisions: divisions.data ?? [],
+    courses: (courses.data ?? []).map((c) => ({
+      id: c.id as string,
+      title: c.title as string,
+      gems_course_code: ((c.metadata as Record<string, unknown> | null)?.gems_course_code as string | undefined) ?? null,
+    })),
+  });
 }

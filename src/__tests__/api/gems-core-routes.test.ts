@@ -12,6 +12,9 @@ import * as eventById from "@/app/api/gems/events/[id]/route";
 import * as eventStatus from "@/app/api/gems/events/[id]/status/route";
 import * as customers from "@/app/api/gems/customers/route";
 import * as access from "@/app/api/gems/access/route";
+import * as me from "@/app/api/gems/me/route";
+import * as people from "@/app/api/gems/people/route";
+import * as reference from "@/app/api/gems/reference/route";
 
 // GEMS routes: who gets in, and what reaches the database. All data is fictional.
 
@@ -292,6 +295,70 @@ describe("access grants", () => {
     expect(update.filters).toEqual([
       ["eq", ["id", GRANT]],
       ["is", ["revoked_at", null]],
+    ]);
+  });
+});
+
+describe("lookups for the screens", () => {
+  it("tells a signed-in user their own GEMS permissions, empty when they have none", async () => {
+    signIn("admin");
+    fakeService({ grants: [] });
+    expect(await (await me.GET()).json()).toEqual({ permissions: [] });
+
+    signIn("manager");
+    fakeService({ grants: ["gems.finance.edit"] });
+    const body = await (await me.GET()).json();
+    expect(body.permissions.sort()).toEqual(["gems.finance.edit", "gems.finance.view"]);
+  });
+
+  it("does not answer /me for someone who is not signed in", async () => {
+    vi.mocked(authorize).mockResolvedValue({ authorized: false, error: "Not authenticated", status: 401 } as never);
+    expect((await me.GET()).status).toBe(401);
+  });
+
+  it("fails closed on /me when the grants cannot be read", async () => {
+    signIn("admin");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fakeService({});
+    vi.mocked(createServiceClient).mockReturnValue({
+      from: () => ({ select: () => ({ eq: () => ({ is: async () => ({ data: null, error: { message: "down" } }) }) }) }),
+    } as never);
+    expect((await me.GET()).status).toBe(500);
+  });
+
+  it("lists people only to someone with a GEMS grant, and only active staff", async () => {
+    signIn("admin");
+    fakeService({ grants: [] });
+    expect((await people.GET(req("/api/gems/people"))).status).toBe(403);
+
+    signIn("manager");
+    const { calls } = fakeService({
+      grants: ["gems.schedule"],
+      respond: (c) => (c.table === "users" ? { data: [{ id: OTHER, first_name: "Ada", last_name: "Example", email: "ada@example.test", role: "instructor" }] } : {}),
+    });
+    const res = await people.GET(req("/api/gems/people?q=a,b(c)"));
+    expect((await res.json()).people).toHaveLength(1);
+    const users = calls.find((c) => c.table === "users")!;
+    expect(users.filters).toContainEqual(["eq", ["status", "active"]]);
+    expect(users.filters).toContainEqual(["in", ["role", ["instructor", "manager", "admin", "super_admin"]]]);
+    // Characters that would break out of the or() filter are removed.
+    const or = users.filters.find(([f]) => f === "or")![1][0] as string;
+    expect(or).not.toMatch(/[()]|a,b/);
+  });
+
+  it("returns courses with their GEMS product code in the reference lists", async () => {
+    signIn("manager");
+    fakeService({
+      grants: ["gems.finance.view"],
+      respond: (c) =>
+        c.table === "courses"
+          ? { data: [{ id: "c1", title: "Sample Course", metadata: { gems_course_code: "SC-101" } }, { id: "c2", title: "No Code", metadata: null }] }
+          : { data: [] },
+    });
+    const body = await (await reference.GET()).json();
+    expect(body.courses).toEqual([
+      { id: "c1", title: "Sample Course", gems_course_code: "SC-101" },
+      { id: "c2", title: "No Code", gems_course_code: null },
     ]);
   });
 });

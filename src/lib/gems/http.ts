@@ -50,8 +50,12 @@ export function dbErrorResponse(context: string, error: DbError) {
   }
 }
 
-/** A page size and offset from ?limit=&offset=, bounded. */
-export function paging(request: NextRequest, max = 200): { limit: number; offset: number } {
+/**
+ * A page size and offset from ?limit=&offset=, bounded. The ceiling is
+ * 1000 so a screen can load a whole pick list (customers, locations) in
+ * one call; lists default to 50.
+ */
+export function paging(request: NextRequest, max = 1000): { limit: number; offset: number } {
   const p = request.nextUrl.searchParams;
   const int = (v: string | null, fallback: number) => {
     const n = v === null ? NaN : Number(v);

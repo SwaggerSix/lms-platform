@@ -61,12 +61,14 @@ import {
   Wand2,
   MessageSquareMore,
   Bug,
+  Briefcase,
 } from "lucide-react";
 import { useLocale } from "next-intl";
 import LanguageSelector from "@/components/ui/language-selector";
 import { roleLabel } from "@/lib/auth/roles";
 import { helpDescriptionForHref } from "@/lib/help-content";
 import { useBrandingStore } from "@/stores/branding-store";
+import { useGemsPermissions } from "@/lib/gems/client";
 
 type Role = "learner" | "manager" | "instructor" | "admin" | "super_admin";
 
@@ -84,6 +86,10 @@ interface NavItem {
   /** Secondary item: hidden under a "More" toggle by default so a newcomer sees
    * only the essentials first (P2 audit: navigation overload). */
   advanced?: boolean;
+  /** GEMS item: shown only to someone holding one of these GEMS permissions
+   * (granted per person, see src/lib/gems/permissions.ts), and hidden until
+   * those have loaded, since most users hold none. */
+  gemsPermissions?: string[];
 }
 
 interface NavSection {
@@ -248,6 +254,23 @@ const navSections: NavSection[] = [
     bgClass: "bg-[var(--brand-sidebar-active-bg,#F1F7E4)]/50",
   },
   {
+    // GEMS (training event management). Access is granted per person, not by
+    // role, so the section is open to every staff role and each item is
+    // filtered by the user's GEMS permissions.
+    header: "GEMS",
+    items: [
+      {
+        label: "Training Events",
+        // /gems sends each person to the first GEMS page they may open.
+        href: "/gems",
+        icon: Briefcase,
+        gemsPermissions: ["gems.schedule", "gems.finance.view", "gems.admin"],
+      },
+    ],
+    roles: ["manager", "instructor", "admin", "super_admin"],
+    bgClass: "bg-gray-500/5",
+  },
+  {
     // Selling and sourcing content — reserved for gC / GGS Super Admins.
     header: "Commerce",
     items: [
@@ -299,6 +322,7 @@ export default function Sidebar({ collapsed, onToggle }: SidebarProps) {
   const [enabledFeatures, setEnabledFeatures] = useState<Record<string, boolean> | null>(null);
 
   const { user, permissions, hasPermission } = useAuth();
+  const gemsPermissions = useGemsPermissions();
   const locale = useLocale();
   const branding = useBrandingStore((s) => s.config);
   const currentRole: Role = (user?.role as Role) ?? "learner";
@@ -381,6 +405,9 @@ export default function Sidebar({ collapsed, onToggle }: SidebarProps) {
             // permissions are still loading (empty) to avoid a flash of missing
             // items for legitimate users.
             if (item.permission && permissions.length > 0 && !hasPermission(item.permission)) return false;
+            if (item.gemsPermissions && !item.gemsPermissions.some((p) => (gemsPermissions ?? []).includes(p as never))) {
+              return false;
+            }
             // If no featureKey, always show
             if (!item.featureKey) return true;
             // If features haven't loaded yet, show everything (avoid flash of missing items)
@@ -390,7 +417,7 @@ export default function Sidebar({ collapsed, onToggle }: SidebarProps) {
           }),
         }))
         .filter((section) => section.items.length > 0),
-    [currentRole, enabledFeatures, permissions, hasPermission]
+    [currentRole, enabledFeatures, permissions, hasPermission, gemsPermissions]
   );
 
   // Highlight only the most specific match so parent routes (e.g. /admin/settings)
