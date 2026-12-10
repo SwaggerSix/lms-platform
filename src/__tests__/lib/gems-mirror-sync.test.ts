@@ -172,4 +172,88 @@ describe("mirrorGems", () => {
     expect(result.errors).toEqual([expect.stringContaining("Instructor")]);
     expect(result.stats.Customer).toMatchObject({ fetched: 1, created: 1 });
   });
+
+  describe("a list GEMS answers with something other than JSON", () => {
+    // What the live GEMS serves, with status 200, for an /api path it does not have.
+    const APP_PAGE = "<!DOCTYPE html><html><body>Example app page</body></html>";
+
+    /** A fake GEMS with one customer, where /api/Instructor answers 200 with `body`. */
+    function fetchWithInstructorBody(body: string) {
+      const base = gemsFetch({ "/api/Customer/": { $values: [{ customerId: 1 }] } });
+      return vi.fn(async (url: string, init?: RequestInit) =>
+        new URL(url).pathname === "/api/Instructor" ? new Response(body) : base(url, init)
+      );
+    }
+
+    /** Like standardResponder, with `stored` instructors already in the mirror. */
+    function responderWithInstructors(stored: number) {
+      const standard = standardResponder();
+      return (call: Call) => {
+        const isInstructors =
+          call.table === "gems_mirror_records" &&
+          call.op === "select" &&
+          call.filters.some(([f, args]) => f === "eq" && args[0] === "entity" && args[1] === "Instructor");
+        if (!isInstructors) return standard(call);
+        return { data: Array.from({ length: stored }, (_, i) => ({ id: `stored-${i}` })), error: null };
+      };
+    }
+
+    it("reports a web page as unavailable when the list has never returned records", async () => {
+      const fake = fakeService(responderWithInstructors(0));
+      vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+      vi.stubGlobal("fetch", fetchWithInstructorBody(APP_PAGE));
+
+      const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+      expect(result.status).toBe("completed");
+      expect(result.errors).toEqual([]);
+      expect(result.stats.Instructor).toEqual({
+        fetched: 0, created: 0, changed: 0, unchanged: 0, missing: 0, unavailable: true,
+      });
+      expect(result.stats.Customer).toMatchObject({ fetched: 1, created: 1 });
+    });
+
+    it("keeps a web page as an error when the list has returned records before", async () => {
+      const fake = fakeService(responderWithInstructors(1));
+      vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+      vi.stubGlobal("fetch", fetchWithInstructorBody(APP_PAGE));
+
+      const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+      expect(result.status).toBe("partial");
+      expect(result.errors).toEqual(["Instructor: GEMS API GET /api/Instructor answered with a web page instead of data"]);
+      expect(result.stats.Instructor).toBeUndefined();
+      // The stored instructors are left alone: nothing is marked missing.
+      expect(fake.calls.some((c) => c.table === "gems_mirror_records" && c.op === "update")).toBe(false);
+    });
+
+    it("keeps a web page as an error when the mirror cannot be checked", async () => {
+      const standard = standardResponder();
+      const fake = fakeService((call) =>
+        call.table === "gems_mirror_records" && call.filters.some(([f]) => f === "limit")
+          ? { data: null, error: { message: "database unreachable" } }
+          : standard(call)
+      );
+      vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+      vi.stubGlobal("fetch", fetchWithInstructorBody(APP_PAGE));
+
+      const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+      expect(result.status).toBe("partial");
+      expect(result.errors).toEqual([expect.stringContaining("Instructor")]);
+    });
+
+    it("keeps any other unreadable body as an error, without quoting it", async () => {
+      const fake = fakeService(responderWithInstructors(0));
+      vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+      vi.stubGlobal("fetch", fetchWithInstructorBody("Example private text"));
+
+      const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+      expect(result.status).toBe("partial");
+      expect(result.errors).toEqual([
+        "Instructor: GEMS API GET /api/Instructor answered with something that is not JSON",
+      ]);
+    });
+  });
 });
