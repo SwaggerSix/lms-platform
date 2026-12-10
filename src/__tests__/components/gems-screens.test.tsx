@@ -14,6 +14,7 @@ import EventsList from "@/components/gems/events-list";
 import EventDetail from "@/components/gems/event-detail";
 import AccessAdmin from "@/components/gems/access-admin";
 import ImportAdmin from "@/components/gems/import-admin";
+import EventsCalendar from "@/components/gems/events-calendar";
 
 // The GEMS screens against a stand-in API: what they show, what they hide
 // from someone who may only read, and exactly what they send. All data is
@@ -258,6 +259,127 @@ describe("event page", () => {
     for (const name of ["Save", "Change status", "Lock", "Archive"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
+  });
+});
+
+describe("calendar", () => {
+  const requests = () => vi.mocked(fetch).mock.calls.map((c) => String(c[0])).filter((u) => u.startsWith("/api/gems/events?"));
+  const NAME = "2027-014, Sample Course, Example Agency, Ada Example, Mar 1, 2027 – Mar 2, 2027, Tentative";
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("shows a month with each event on every day it covers, linked to the event", async () => {
+    api();
+    render(<EventsCalendar initialMonth="2027-03" />);
+
+    expect(await screen.findByRole("heading", { name: "March 2027" })).toBeInTheDocument();
+    // The event runs 1–2 March: one entry on each day, described in full for a screen reader.
+    const entries = await screen.findAllByRole("link", { name: NAME });
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toHaveAttribute("href", `/gems/events/${EVENT}`);
+    expect(entries[0]).toHaveTextContent("2027-014 Sample Course");
+    const cells = screen.getAllByRole("cell");
+    expect(cells).toHaveLength(35);
+    expect(cells.filter((c) => within(c).queryByRole("link")).map((c) => c.textContent!.slice(0, 12))).toEqual(["1Mar 1, 2027", "2Mar 2, 2027"]);
+    // Asks for the whole grid, 28 Feb to 3 Apr, including events already under way on its first day.
+    expect(requests()).toEqual(["/api/gems/events?ends_from=2027-02-28&to=2027-04-03&limit=1000"]);
+  });
+
+  it("moves by month and by year, and keeps the month in the address", async () => {
+    api();
+    const user = userEvent.setup();
+    render(<EventsCalendar initialMonth="2027-03" />);
+    await screen.findByRole("heading", { name: "March 2027" });
+
+    await user.click(screen.getByRole("button", { name: "Next month" }));
+    expect(await screen.findByRole("heading", { name: "April 2027" })).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe("/gems/calendar?month=2027-04");
+    await waitFor(() => expect(requests().at(-1)).toBe("/api/gems/events?ends_from=2027-03-28&to=2027-05-01&limit=1000"));
+
+    await user.click(screen.getByRole("button", { name: "Previous year" }));
+    expect(await screen.findByRole("heading", { name: "April 2026" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Previous month" }));
+    await user.click(screen.getByRole("button", { name: "Next year" }));
+    expect(await screen.findByRole("heading", { name: "March 2027" })).toBeInTheDocument();
+    expect(window.location.search).toBe("?month=2027-03");
+  });
+
+  it("opens on this month when the address names none, and marks today", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2027, 2, 15, 9));
+    try {
+      api();
+      const user = userEvent.setup();
+      render(<EventsCalendar initialMonth={null} />);
+      expect(await screen.findByRole("heading", { name: "March 2027" })).toBeInTheDocument();
+      expect(screen.getByText("Mar 15, 2027, today")).toBeInTheDocument();
+      expect(screen.getAllByText(/, today$/)).toHaveLength(1);
+
+      await user.click(screen.getByRole("button", { name: "Next year" }));
+      await screen.findByRole("heading", { name: "March 2028" });
+      await user.click(screen.getByRole("button", { name: "Today" }));
+      expect(await screen.findByRole("heading", { name: "March 2027" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("filters by status and customer", async () => {
+    api();
+    const user = userEvent.setup();
+    render(<EventsCalendar initialMonth="2027-03" />);
+    await screen.findAllByRole("link", { name: NAME });
+
+    await user.selectOptions(screen.getByLabelText("Status"), "scheduled");
+    await user.selectOptions(screen.getByLabelText("Customer"), "c-1");
+    await waitFor(() =>
+      expect(requests().at(-1)).toBe("/api/gems/events?ends_from=2027-02-28&to=2027-04-03&limit=1000&status=scheduled&customer_id=c-1")
+    );
+  });
+
+  it("does not show an earlier month's events when its answer arrives late", async () => {
+    api();
+    const answer = (items: unknown[]) => ({ ok: true, status: 200, json: async () => ({ items, total: items.length }) });
+    const march = { ...EVENT_ITEM, customer: null };
+    const april = { ...EVENT_ITEM, id: "april-event", event_code: "2027-020", start_date: "2027-04-12", end_date: "2027-04-12", customer: null };
+    let releaseMarch = () => {};
+    const others = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((async (input: string, init?: RequestInit) => {
+      if (!input.startsWith("/api/gems/events?")) return others(input, init);
+      if (input.includes("ends_from=2027-02-28")) {
+        await new Promise<void>((resolve) => (releaseMarch = resolve));
+        return answer([march]);
+      }
+      return answer([april]);
+    }) as never);
+    const user = userEvent.setup();
+    render(<EventsCalendar initialMonth="2027-03" />);
+    await screen.findByRole("heading", { name: "March 2027" });
+
+    await user.click(screen.getByRole("button", { name: "Next month" }));
+    expect(await screen.findByRole("link", { name: /^2027-020/ })).toBeInTheDocument();
+    releaseMarch();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.getByRole("link", { name: /^2027-020/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^2027-014/ })).not.toBeInTheDocument();
+  });
+
+  it("says so when a month has more events than it shows, and when it cannot load", async () => {
+    api({ "/api/gems/events": { items: [{ ...EVENT_ITEM, customer: null }], total: 1200 } });
+    const first = render(<EventsCalendar initialMonth="2027-03" />);
+    expect(await screen.findByText(/Showing the first 1 of 1200 events/)).toBeInTheDocument();
+    first.unmount();
+
+    api();
+    const others = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((async (input: string, init?: RequestInit) =>
+      input.startsWith("/api/gems/events?")
+        ? { ok: false, status: 500, json: async () => ({ error: "The database is unavailable" }) }
+        : others(input, init)) as never);
+    render(<EventsCalendar initialMonth="2027-03" />);
+    expect(await screen.findByText("Could not load the calendar")).toBeInTheDocument();
+    expect(screen.getByText("The database is unavailable")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 });
 

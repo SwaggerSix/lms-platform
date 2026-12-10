@@ -203,6 +203,20 @@ describe("events", () => {
     expect((await events.GET(req("/api/gems/events?from=2027-01-01&to=2027-12-31&status=scheduled"))).status).toBe(200);
   });
 
+  it("lists the events that overlap a period, for the calendar", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.schedule"], respond: () => ({ data: [], count: 0 }) });
+
+    expect((await events.GET(req("/api/gems/events?ends_from=2027-02-28&to=2027-04-03"))).status).toBe(200);
+
+    // Starts on or before the period's last day, and ends on or after its first.
+    const filters = calls.find((c) => c.table === "gems_training_events")!.filters;
+    expect(filters).toContainEqual(["lte", ["start_date", "2027-04-03"]]);
+    expect(filters).toContainEqual(["gte", ["end_date", "2027-02-28"]]);
+    expect(filters.some(([f, a]) => f === "gte" && a[0] === "start_date")).toBe(false);
+    expect((await events.GET(req("/api/gems/events?ends_from=last%20week"))).status).toBe(400);
+  });
+
   it("returns the database's refusal when an event is locked", async () => {
     signIn("manager");
     fakeService({

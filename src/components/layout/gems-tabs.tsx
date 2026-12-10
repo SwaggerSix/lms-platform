@@ -7,6 +7,7 @@ import { useGemsPermissions } from "@/lib/gems/client";
 // who may open it; the pages and the API check the grant again themselves.
 const RECORD_TABS = [
   { label: "Training Events", href: "/gems/events" },
+  { label: "Calendar", href: "/gems/calendar" },
   { label: "Customers", href: "/gems/customers" },
   { label: "Locations", href: "/gems/locations" },
   { label: "Contacts", href: "/gems/contacts" },

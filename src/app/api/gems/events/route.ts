@@ -5,8 +5,11 @@ import { EVENT_COLUMNS, EVENT_LIST_COLUMNS } from "@/lib/gems/events";
 import { dbErrorResponse, jsonError, likePattern, paging, readBody } from "@/lib/gems/http";
 import { gemsEventCreateSchema, uuidParam } from "@/lib/gems/schemas";
 
-// GET  /api/gems/events   list: ?from=&to= (start date), ?status=, ?customer_id=,
-//                         ?instructor_user_id=, ?q= (event code), ?include_archived=true
+// GET  /api/gems/events   list: ?from=&to= (start date), ?ends_from= (end date),
+//                         ?status=, ?customer_id=, ?instructor_user_id=,
+//                         ?q= (event code), ?include_archived=true
+//                         ?ends_from= with ?to= gives every event that overlaps a
+//                         period, including one that started before it (the calendar).
 // POST /api/gems/events   create; the event code is assigned by the database
 //
 // Reading needs gems.schedule or gems.finance.view; creating needs
@@ -31,6 +34,7 @@ export async function GET(request: NextRequest) {
   for (const [param, apply] of [
     ["from", (v: string) => query.gte("start_date", v)],
     ["to", (v: string) => query.lte("start_date", v)],
+    ["ends_from", (v: string) => query.gte("end_date", v)],
   ] as const) {
     const value = p.get(param);
     if (value === null) continue;
