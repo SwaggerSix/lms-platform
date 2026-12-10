@@ -8,6 +8,7 @@ import {
   rowsToRecords,
   scalarize,
   toRecord,
+  withoutFields,
   type ExistingRecord,
 } from "@/lib/integrations/gems/mirror/plan";
 
@@ -61,6 +62,20 @@ describe("ids", () => {
     expect(readId({ eventId: "" }, "eventId")).toBeNull();
     expect(readId({ eventId: { x: 1 } }, "eventId")).toBeNull();
     expect(readId({ eventId: Number.NaN }, "eventId")).toBeNull();
+  });
+});
+
+describe("withoutFields", () => {
+  it("drops the named properties whatever their case, and nothing else", () => {
+    const row = { eventId: 7, CreateDate: "2031-01-10T12:00:00", modifyDate: "2030-06-01T09:00:00" };
+    expect(withoutFields(row, ["createDate"])).toEqual({ eventId: 7, modifyDate: "2030-06-01T09:00:00" });
+    expect(row).toHaveProperty("CreateDate"); // the row passed in is left as it was
+  });
+
+  it("returns anything that is not a row unchanged", () => {
+    expect(withoutFields(null, ["a"])).toBeNull();
+    expect(withoutFields("x", ["a"])).toBe("x");
+    expect(withoutFields([{ a: 1 }], ["a"])).toEqual([{ a: 1 }]);
   });
 });
 

@@ -35,6 +35,16 @@ export interface GemsListEntity {
 export const GEMS_EVENT_ENTITY = "TrainingEvent";
 export const GEMS_EVENT_ID_FIELD = "eventId";
 
+/**
+ * Fields GEMS's event search fills with the time it answered rather than
+ * with the event's own value, so they are left out of an event read that
+ * way. Seen on the second live run: every upcoming event counted as
+ * changed, and `createDate` (equal to the time of the read) was the only
+ * field that differed. An event read by id carries its real `createDate`,
+ * which the mirror keeps.
+ */
+export const GEMS_EVENT_SEARCH_READ_TIME_FIELDS: readonly string[] = ["createDate"];
+
 /** Reference lists, each read in full on every run. */
 export const GEMS_LIST_ENTITIES: readonly GemsListEntity[] = [
   { entity: "Customer", path: "/api/Customer/", idField: "customerId" },
