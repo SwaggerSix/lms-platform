@@ -1,0 +1,297 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NextRequest } from "next/server";
+
+vi.mock("@/lib/auth/authorize", () => ({ authorize: vi.fn() }));
+vi.mock("@/lib/supabase/service", () => ({ createServiceClient: vi.fn() }));
+
+import { authorize } from "@/lib/auth/authorize";
+import { createServiceClient } from "@/lib/supabase/service";
+import { authorizeGems } from "@/lib/gems/authorize-gems";
+import * as events from "@/app/api/gems/events/route";
+import * as eventById from "@/app/api/gems/events/[id]/route";
+import * as eventStatus from "@/app/api/gems/events/[id]/status/route";
+import * as customers from "@/app/api/gems/customers/route";
+import * as access from "@/app/api/gems/access/route";
+
+// GEMS routes: who gets in, and what reaches the database. All data is fictional.
+
+const USER = "aaaaaaaa-0000-4000-8000-000000000001";
+const OTHER = "aaaaaaaa-0000-4000-8000-000000000002";
+const EVENT = "bbbbbbbb-0000-4000-8000-000000000001";
+const GRANT = "cccccccc-0000-4000-8000-000000000001";
+
+interface Call {
+  table: string;
+  op: string;
+  payload?: unknown;
+  filters: Array<[string, unknown[]]>;
+}
+
+/** A recording stand-in for the Supabase service client. */
+function fakeService(opts: { grants?: string[]; respond?: (call: Call) => { data?: unknown; error?: unknown; count?: number } }) {
+  const calls: Call[] = [];
+  const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const answer = (call: Call) => {
+    if (call.table === "gems_access_grants" && call.op === "select" && call.filters.some(([f, a]) => f === "eq" && a[0] === "user_id")) {
+      return { data: (opts.grants ?? []).map((permission) => ({ permission })), error: null };
+    }
+    return { data: null, error: null, ...(opts.respond?.(call) ?? {}) };
+  };
+  const from = (table: string) => {
+    const call: Call = { table, op: "select", filters: [] };
+    calls.push(call);
+    const b: Record<string, unknown> = {};
+    for (const op of ["insert", "update"]) {
+      b[op] = (payload: unknown) => {
+        call.op = op;
+        call.payload = payload;
+        return b;
+      };
+    }
+    b.select = () => b;
+    for (const f of ["eq", "is", "in", "gte", "lte", "ilike", "or", "order", "range", "limit"]) {
+      b[f] = (...args: unknown[]) => {
+        call.filters.push([f, args]);
+        return b;
+      };
+    }
+    b.single = async () => answer(call);
+    b.maybeSingle = async () => answer(call);
+    b.then = (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) => Promise.resolve(answer(call)).then(ok, bad);
+    return b;
+  };
+  const rpc = async (fn: string, args: Record<string, unknown>) => {
+    rpcs.push({ fn, args });
+    return { data: true, error: null };
+  };
+  vi.mocked(createServiceClient).mockReturnValue({ from, rpc } as never);
+  return { calls, rpcs };
+}
+
+const signIn = (role: string, id = USER) =>
+  vi.mocked(authorize).mockResolvedValue({ authorized: true, user: { id, role, organization_id: null } } as never);
+
+const req = (path: string, method = "GET", body?: unknown) =>
+  new NextRequest(`http://localhost${path}`, {
+    method,
+    ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
+  });
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+
+beforeEach(() => {
+  vi.mocked(authorize).mockReset();
+  vi.mocked(createServiceClient).mockReset();
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe("authorizeGems", () => {
+  it("passes on a failed sign-in unchanged", async () => {
+    vi.mocked(authorize).mockResolvedValue({ authorized: false, error: "Not authenticated", status: 401 } as never);
+    expect(await authorizeGems("gems.schedule")).toMatchObject({ authorized: false, status: 401 });
+  });
+
+  it("refuses an LMS admin who has no GEMS grant", async () => {
+    signIn("admin");
+    fakeService({ grants: [] });
+    expect(await authorizeGems("gems.schedule")).toMatchObject({ authorized: false, status: 403 });
+  });
+
+  it("reads only the caller's own live grants", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.schedule"] });
+    const auth = await authorizeGems("gems.schedule", "gems.finance.view");
+    expect(auth.authorized).toBe(true);
+    expect(calls[0].filters).toEqual([
+      ["eq", ["user_id", USER]],
+      ["is", ["revoked_at", null]],
+    ]);
+  });
+
+  it("refuses a grant for a different permission", async () => {
+    signIn("admin");
+    fakeService({ grants: ["gems.schedule"] });
+    expect(await authorizeGems("gems.finance.view")).toMatchObject({ authorized: false, status: 403 });
+    expect(await authorizeGems("gems.admin")).toMatchObject({ authorized: false, status: 403 });
+  });
+
+  it("lets a super admin through without reading grants", async () => {
+    signIn("super_admin");
+    const { calls } = fakeService({});
+    expect((await authorizeGems("gems.admin")).authorized).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("fails closed when grants cannot be read", async () => {
+    signIn("admin");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(createServiceClient).mockReturnValue({
+      from: () => {
+        const b: Record<string, unknown> = {};
+        b.select = b.eq = () => b;
+        b.is = async () => ({ data: null, error: { message: "db down" } });
+        return b;
+      },
+    } as never);
+    expect(await authorizeGems("gems.schedule")).toMatchObject({ authorized: false, status: 500 });
+  });
+});
+
+describe("GEMS routes refuse callers without the right grant", () => {
+  it.each([
+    ["list events", () => events.GET(req("/api/gems/events"))],
+    ["create event", () => events.POST(req("/api/gems/events", "POST", { start_date: "2027-03-01", end_date: "2027-03-01" }))],
+    ["read event", () => eventById.GET(req(`/api/gems/events/${EVENT}`), ctx(EVENT))],
+    ["edit event", () => eventById.PATCH(req(`/api/gems/events/${EVENT}`, "PATCH", { locked: true }), ctx(EVENT))],
+    ["set status", () => eventStatus.POST(req(`/api/gems/events/${EVENT}/status`, "POST", { status_code: "scheduled" }), ctx(EVENT))],
+    ["list customers", () => customers.GET(req("/api/gems/customers"))],
+    ["create customer", () => customers.POST(req("/api/gems/customers", "POST", { name: "Example Agency" }))],
+    ["list grants", () => access.GET()],
+    ["grant", () => access.POST(req("/api/gems/access", "POST", { user_id: OTHER, permission: "gems.schedule" }))],
+    ["revoke", () => access.DELETE(req(`/api/gems/access?id=${GRANT}`, "DELETE"))],
+  ])("%s: an admin with no GEMS grant gets 403 and nothing is written", async (_name, call) => {
+    signIn("admin");
+    const { calls, rpcs } = fakeService({ grants: [] });
+    const res = await call();
+    expect(res.status).toBe(403);
+    expect(calls.filter((c) => c.op !== "select")).toEqual([]);
+    expect(calls.filter((c) => c.table !== "gems_access_grants")).toEqual([]);
+    expect(rpcs).toEqual([]);
+  });
+
+  it("finance viewers can read events but not change them", async () => {
+    signIn("manager");
+    fakeService({ grants: ["gems.finance.view"], respond: () => ({ data: [], count: 0 }) });
+    expect((await events.GET(req("/api/gems/events"))).status).toBe(200);
+    expect((await events.POST(req("/api/gems/events", "POST", { start_date: "2027-03-01", end_date: "2027-03-01" }))).status).toBe(403);
+  });
+});
+
+describe("events", () => {
+  it("creates with the caller as author and lets the database assign the code", async () => {
+    signIn("manager");
+    const { calls } = fakeService({
+      grants: ["gems.schedule"],
+      respond: (c) => (c.op === "insert" ? { data: { id: EVENT, event_code: "2027-001" } } : {}),
+    });
+
+    const res = await events.POST(req("/api/gems/events", "POST", { start_date: "2027-03-01", end_date: "2027-03-02" }));
+
+    expect(res.status).toBe(201);
+    const insert = calls.find((c) => c.op === "insert")!;
+    expect(insert.table).toBe("gems_training_events");
+    expect(insert.payload).toEqual({ start_date: "2027-03-01", end_date: "2027-03-02", created_by: USER, updated_by: USER });
+  });
+
+  it("rejects a body that tries to set the code or author", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.schedule"] });
+    const res = await events.POST(
+      req("/api/gems/events", "POST", { start_date: "2027-03-01", end_date: "2027-03-02", event_code: "2027-999", created_by: OTHER })
+    );
+    expect(res.status).toBe(400);
+    expect(calls.some((c) => c.op === "insert")).toBe(false);
+  });
+
+  it("validates list filters before querying", async () => {
+    signIn("manager");
+    fakeService({ grants: ["gems.schedule"], respond: () => ({ data: [], count: 0 }) });
+    expect((await events.GET(req("/api/gems/events?from=March"))).status).toBe(400);
+    expect((await events.GET(req("/api/gems/events?customer_id=1%20or%201=1"))).status).toBe(400);
+    expect((await events.GET(req("/api/gems/events?from=2027-01-01&to=2027-12-31&status=scheduled"))).status).toBe(200);
+  });
+
+  it("returns the database's refusal when an event is locked", async () => {
+    signIn("manager");
+    fakeService({
+      grants: ["gems.schedule"],
+      respond: (c) => (c.op === "update" ? { error: { code: "P0001", message: "Event 2027-001 is locked" } } : {}),
+    });
+    const res = await eventById.PATCH(req(`/api/gems/events/${EVENT}`, "PATCH", { course_notes: "x" }), ctx(EVENT));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "Event 2027-001 is locked" });
+  });
+
+  it("treats a malformed id as not found without querying", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.schedule"] });
+    const res = await eventById.GET(req("/api/gems/events/nope"), ctx("nope"));
+    expect(res.status).toBe(404);
+    expect(calls.filter((c) => c.table === "gems_training_events")).toEqual([]);
+  });
+
+  it("changes status through the recording function, as the caller", async () => {
+    signIn("manager");
+    const { rpcs } = fakeService({ grants: ["gems.schedule"] });
+    const res = await eventStatus.POST(
+      req(`/api/gems/events/${EVENT}/status`, "POST", { status_code: "scheduled", reason: "Confirmed by customer" }),
+      ctx(EVENT)
+    );
+    expect(res.status).toBe(200);
+    expect(rpcs).toEqual([
+      {
+        fn: "gems_set_event_status",
+        args: { p_event_id: EVENT, p_status_code: "scheduled", p_user_id: USER, p_reason: "Confirmed by customer" },
+      },
+    ]);
+  });
+});
+
+describe("access grants", () => {
+  const activeUser = (c: Call) => (c.table === "users" ? { data: { id: OTHER, status: "active" } } : {});
+
+  it("lets a GEMS admin grant ordinary permissions, recorded under their name", async () => {
+    signIn("admin");
+    const { calls } = fakeService({
+      grants: ["gems.admin"],
+      respond: (c) => (c.op === "insert" ? { data: { id: GRANT } } : activeUser(c)),
+    });
+    const res = await access.POST(
+      req("/api/gems/access", "POST", { user_id: OTHER, permission: "gems.finance.view", reason: "Month-end close" })
+    );
+    expect(res.status).toBe(201);
+    expect(calls.find((c) => c.op === "insert")!.payload).toEqual({
+      user_id: OTHER,
+      permission: "gems.finance.view",
+      reason: "Month-end close",
+      granted_by: USER,
+    });
+  });
+
+  it("only lets a super admin grant or revoke gems.admin", async () => {
+    signIn("admin");
+    const { calls } = fakeService({
+      grants: ["gems.admin"],
+      respond: (c) =>
+        c.table === "gems_access_grants" ? { data: { id: GRANT, permission: "gems.admin", revoked_at: null } } : activeUser(c),
+    });
+    expect((await access.POST(req("/api/gems/access", "POST", { user_id: OTHER, permission: "gems.admin" }))).status).toBe(403);
+    expect((await access.DELETE(req(`/api/gems/access?id=${GRANT}`, "DELETE"))).status).toBe(403);
+    expect(calls.filter((c) => c.op !== "select")).toEqual([]);
+
+    signIn("super_admin");
+    expect((await access.DELETE(req(`/api/gems/access?id=${GRANT}`, "DELETE"))).status).toBe(200);
+  });
+
+  it("will not grant to a missing or inactive user", async () => {
+    signIn("super_admin");
+    const { calls } = fakeService({ respond: (c) => (c.table === "users" ? { data: { id: OTHER, status: "suspended" } } : {}) });
+    const res = await access.POST(req("/api/gems/access", "POST", { user_id: OTHER, permission: "gems.schedule" }));
+    expect(res.status).toBe(400);
+    expect(calls.some((c) => c.op === "insert")).toBe(false);
+  });
+
+  it("revokes by stamping the grant, never deleting it", async () => {
+    signIn("super_admin");
+    const { calls } = fakeService({
+      respond: (c) => (c.op === "select" ? { data: { id: GRANT, permission: "gems.schedule", revoked_at: null } } : {}),
+    });
+    const res = await access.DELETE(req(`/api/gems/access?id=${GRANT}`, "DELETE"));
+    expect(res.status).toBe(200);
+    const update = calls.find((c) => c.op === "update")!;
+    expect(update.payload).toMatchObject({ revoked_by: USER, revoked_at: expect.any(String) });
+    expect(update.filters).toEqual([
+      ["eq", ["id", GRANT]],
+      ["is", ["revoked_at", null]],
+    ]);
+  });
+});
