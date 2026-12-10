@@ -1,13 +1,19 @@
 import { createServiceClient } from "@/lib/supabase/service";
 import { GemsApiError, GemsClient, GemsNotJsonError } from "../client";
 import type { GemsConfig } from "../types";
-import { GEMS_EVENT_ENTITY, GEMS_EVENT_ID_FIELD, GEMS_LIST_ENTITIES } from "./entities";
+import {
+  GEMS_EVENT_ENTITY,
+  GEMS_EVENT_ID_FIELD,
+  GEMS_EVENT_SEARCH_READ_TIME_FIELDS,
+  GEMS_LIST_ENTITIES,
+} from "./entities";
 import {
   planChanges,
   planEventReads,
   readId,
   rowsToRecords,
   toRecord,
+  withoutFields,
   type ChangePlan,
   type ExistingRecord,
   type MirrorRecord,
@@ -218,7 +224,9 @@ async function mirrorEvents(
       if (totalCount !== null && totalCount > events.length) {
         addError(`GEMS search returned ${events.length} of ${totalCount} events for ${y}`);
       }
-      events.forEach(keep);
+      // The search stamps some fields with the time of the read; mirroring
+      // them would record every upcoming event as changed on every run.
+      for (const event of events) keep(withoutFields(event, GEMS_EVENT_SEARCH_READ_TIME_FIELDS));
     } catch (err) {
       addError(`Event search ${y}: ${message(err)}`);
     }

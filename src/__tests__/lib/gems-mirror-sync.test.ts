@@ -153,6 +153,41 @@ describe("mirrorGems", () => {
     expect(finish.args[0]).toMatchObject({ status: "completed", sweep_cursor: 2 });
   });
 
+  it("does not count an upcoming event as changed because GEMS's search restamped its createDate", async () => {
+    const event = { eventId: 3, eventCode: "TEST-0003", startDate: "2027-02-01T00:00:00" };
+    const past = { eventId: 1, eventCode: "TEST-0001", startDate: "2026-03-01T00:00:00", createDate: "2024-05-06T07:08:09" };
+    // What the first run stored for the two events, as the second run finds it.
+    let stored: Array<Record<string, unknown>> = [];
+    const responder = (call: Call) =>
+      call.table === "gems_mirror_records" && call.op === "select" && call.filters.some(([f, a]) => f === "eq" && a[1] === "TrainingEvent")
+        ? { data: stored, error: null }
+        : standardResponder()(call);
+    const runAt = async (readTime: string) => {
+      const fake = fakeService(responder);
+      vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+      vi.stubGlobal("fetch", gemsFetch({ "search:2027": [{ ...event, createDate: readTime }], "/api/TrainingEvent/1": past }));
+      const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+      const written = fake.rpcs
+        .flatMap((r) => r.args.p_records as Array<Record<string, unknown>>)
+        .filter((r) => r.entity === "TrainingEvent");
+      return { result, written };
+    };
+
+    const first = await runAt("2026-12-10T12:00:01");
+    expect(first.result.stats.TrainingEvent).toMatchObject({ fetched: 2, created: 2 });
+    const byId = (id: string) => first.written.find((r) => r.gems_id === id)!;
+    // The read time is not mirrored; a real creation date, read by id, is.
+    expect(byId("3").payload).toEqual(event);
+    expect(byId("1").payload).toEqual(past);
+
+    stored = first.written.map((r) => ({
+      id: `rec-${r.gems_id}`, gems_id: r.gems_id, payload_hash: r.payload_hash, missing_since: null, event_date: r.event_date,
+    }));
+    const second = await runAt("2026-12-10T13:00:01");
+    expect(second.result.stats.TrainingEvent).toMatchObject({ fetched: 2, created: 0, changed: 0, unchanged: 2 });
+    expect(second.written).toEqual([]);
+  });
+
   it("reports a failing endpoint on a partial run and carries on", async () => {
     const fake = fakeService(standardResponder());
     vi.mocked(createServiceClient).mockReturnValue(fake.client as never);

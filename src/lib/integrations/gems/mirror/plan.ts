@@ -63,6 +63,13 @@ export function getField(row: unknown, field: string): unknown {
   return key === undefined ? undefined : o[key];
 }
 
+/** A copy of a GEMS row without the named properties, matched case-insensitively. */
+export function withoutFields(row: unknown, fields: readonly string[]): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+  const drop = new Set(fields.map((f) => f.toLowerCase()));
+  return Object.fromEntries(Object.entries(row).filter(([k]) => !drop.has(k.toLowerCase())));
+}
+
 /** A GEMS id as text; null when absent, empty or not a scalar. */
 export function readId(row: unknown, idField: string): string | null {
   const v = getField(row, idField);
