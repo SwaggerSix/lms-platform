@@ -1,0 +1,514 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.mock("@/lib/supabase/service", () => ({ createServiceClient: vi.fn() }));
+
+import { createServiceClient } from "@/lib/supabase/service";
+import {
+  mapContact,
+  mapCustomer,
+  mapEvent,
+  mapLocation,
+  type MapContext,
+  type Row,
+} from "@/lib/gems/import/mapping";
+import { mergeRecord, sameValue } from "@/lib/gems/import/merge";
+import { importGems } from "@/lib/gems/import/run";
+
+// The GEMS import: its mapping rules, its merge rule, and whole runs
+// against an in-memory stand-in for the database. All data is fictional.
+
+// ─── Mapping ─────────────────────────────────────────────────
+
+function context(overrides: Partial<MapContext> = {}): MapContext {
+  return {
+    idOf: (target, gemsId) => (gemsId === null ? null : `${target}-${gemsId}`),
+    statusByGemsLabel: new Map([["scheduled", "scheduled"], ["canceled", "canceled"]]),
+    productCodeById: new Map([[7, "EX-101"]]),
+    courseIdByProductCode: new Map([["ex-101", "course-1"]]),
+    instructors: new Map([
+      [4, { name: "Example Instructor", userId: null }],
+      [5, { name: "Linked Instructor", userId: "user-5" }],
+    ]),
+    programManagerUserIds: new Map([[2, "user-pm"]]),
+    locationCustomerGemsId: new Map([[30, 1]]),
+    ...overrides,
+  };
+}
+
+const fieldsOf = (mapped: ReturnType<typeof mapEvent>) => {
+  if ("skip" in mapped) throw new Error(`skipped: ${mapped.skip}`);
+  return mapped;
+};
+
+describe("GEMS import mapping", () => {
+  it("maps a customer, joining address lines and falling back to its code for a name", () => {
+    const mapped = fieldsOf(
+      mapCustomer({
+        customerId: 1, customerName: " ", customerCode: "EXA", address1: "1 Example St", address2: "Suite 2",
+        address3: "Floor 3", city: "Exampleton", state: "EX", zipCode: "00001", contactNo: "", phoneNo: "555-0100",
+        isActive: false,
+      })
+    );
+    expect(mapped.create).toEqual({ gems_id: 1 });
+    expect(mapped.fields).toEqual({
+      name: "EXA", customer_code: "EXA", address_line1: "1 Example St", address_line2: "Suite 2, Floor 3",
+      city: "Exampleton", state: "EX", postal_code: "00001", phone: "555-0100", notes: null, is_active: false,
+    });
+    expect(mapped.notes).toEqual([]);
+    expect(fieldsOf(mapCustomer({ customerId: 2 })).notes).toEqual(["has no name in GEMS"]);
+    expect(mapCustomer({ customerId: 0 })).toEqual({ skip: "no customer id" });
+  });
+
+  it("notes a location whose customer the LMS does not have", () => {
+    const mapped = fieldsOf(mapLocation({ courseLocationId: 30, name: "Example Hall", customerId: 9 }, context({ idOf: () => null })));
+    expect(mapped.create).toEqual({ gems_source: "CourseLocation", gems_id: 30, location_type: "training" });
+    expect(mapped.fields).toMatchObject({ name: "Example Hall", customer_id: null, is_virtual: false, is_active: true });
+    expect(mapped.notes).toEqual(["its customer is not in the LMS"]);
+  });
+
+  it("splits a contact's one name and takes its customer from its location", () => {
+    const mapped = fieldsOf(
+      mapContact({ courseLocationPocId: 8, courseLocationId: 30, name: "Pat Example Person", pocType: "both", emailAddress: "pat@example.test" }, context())
+    );
+    expect(mapped.fields).toMatchObject({
+      first_name: "Pat", last_name: "Example Person", contact_type: "training", email: "pat@example.test",
+      location_id: "location-30", customer_id: "customer-1",
+    });
+    expect(fieldsOf(mapContact({ courseLocationPocId: 9, name: "Mononym", pocType: "Shipping" }, context())).fields).toMatchObject({
+      first_name: "Mononym", last_name: null, contact_type: "shipping",
+    });
+    expect(mapContact({ courseLocationPocId: 10, name: "", emailAddress: null }, context())).toEqual({
+      skip: "has neither a name nor an email in GEMS",
+    });
+  });
+
+  const event = {
+    eventId: 50, eventCode: "2031-004", courseStatus: "Scheduled", startDate: "2031-03-03T00:00:00",
+    endDate: "2031-03-05T00:00:00", startTime: "0001-01-01T08:30:00", endTime: "0001-01-01T16:00:00",
+    length: 3, noOfStudents: 0, courseProductId: 7, customerId: 1, custDivisionId: null, divisionId: 2,
+    courseLocationId: 30, trainingPocId: 8, instructorId: 4, programManagerId: 2, timeZone: "ET",
+    deliveryByEmail: true, locked: false, archive: false, courseFee: 12345,
+  };
+
+  it("maps an event's schedule, links and people, and leaves money out", () => {
+    const mapped = fieldsOf(mapEvent(event, context()));
+    expect(mapped.create).toEqual({ gems_id: 50, event_code: "2031-004" });
+    expect(mapped.fields).toMatchObject({
+      status_code: "scheduled", course_id: "course-1", course_product_code: "EX-101", customer_id: "customer-1",
+      customer_division_id: null, division_id: "division-2", training_location_id: "location-30",
+      training_contact_id: "contact-8", start_date: "2031-03-03", end_date: "2031-03-05", start_time: "08:30:00",
+      end_time: "16:00:00", time_zone: "ET", length_days: 3, expected_students: null, instructor_user_id: null,
+      gems_instructor_id: 4, gems_instructor_name: "Example Instructor", program_manager_user_id: "user-pm",
+      deliver_materials_by_email: true, deliver_materials_by_print: false, locked: false, archived: false,
+    });
+    expect(Object.keys(mapped.fields).some((k) => /fee|invoice|expense/i.test(k))).toBe(false);
+    expect(mapped.notes).toEqual([]);
+    expect(fieldsOf(mapEvent({ ...event, instructorId: 5 }, context())).fields.instructor_user_id).toBe("user-5");
+  });
+
+  it("notes links the LMS cannot follow and imports them empty", () => {
+    const mapped = fieldsOf(mapEvent(event, context({ idOf: (target, gemsId) => (target === "customer" && gemsId ? "customer-1" : null) })));
+    expect(mapped.fields).toMatchObject({ customer_id: "customer-1", training_location_id: null, division_id: null });
+    expect(mapped.notes).toEqual([
+      "its division is not in the LMS", "its training location is not in the LMS", "its training contact is not in the LMS",
+    ]);
+  });
+
+  it.each([
+    [{ eventCode: "TBD" }, "its event code is not in the form YYYY-NNN"],
+    [{ startDate: "0001-01-01T00:00:00" }, "it has no start date"],
+    [{ endDate: "2031-03-01T00:00:00" }, "its end date is before its start date"],
+    [{ courseStatus: "Delivered" }, 'its status "Delivered" is not in the LMS\'s status list'],
+    [{ courseStatus: "" }, "it has no status"],
+  ])("skips an event the LMS could not hold: %j", (change, reason) => {
+    expect(mapEvent({ ...event, ...change }, context())).toEqual({ skip: reason });
+  });
+});
+
+// ─── Merge ───────────────────────────────────────────────────
+
+describe("GEMS import merge", () => {
+  it("treats database spellings of the same value as equal", () => {
+    expect(sameValue(9, "9.00")).toBe(true);
+    expect(sameValue(null, undefined)).toBe(true);
+    expect(sameValue("a", "a")).toBe(true);
+    expect(sameValue("a", "b")).toBe(false);
+    expect(sameValue(false, null)).toBe(false);
+    expect(sameValue(0, null)).toBe(false);
+  });
+
+  it("follows GEMS where the LMS is untouched and keeps every LMS edit", () => {
+    const snapshot = { a: "old", b: "old", c: "old", d: "old" };
+    const result = mergeRecord(
+      { a: "old", b: "new", c: "new", d: "new" }, // GEMS now: a unchanged, b-d changed
+      snapshot,
+      { a: "edited", b: "old", c: "new", d: "edited" } // LMS now
+    );
+    expect(result.changes).toEqual({ b: "new" });
+    expect(result.conflicts).toEqual(["d"]);
+    // The conflict keeps its old snapshot value, so it is reported again next run.
+    expect(result.snapshot).toEqual({ a: "old", b: "new", c: "new", d: "old" });
+    expect(result.snapshotChanged).toBe(true);
+  });
+
+  it("with no snapshot, adopts what already agrees and reports what differs", () => {
+    const result = mergeRecord({ a: "same", b: "gems" }, null, { a: "same", b: "lms" });
+    expect(result.changes).toEqual({});
+    expect(result.conflicts).toEqual(["b"]);
+    expect(result.snapshot).toEqual({ a: "same" });
+  });
+
+  it("reports no snapshot change when nothing moved", () => {
+    const result = mergeRecord({ a: 1, b: null }, { a: 1, b: null }, { a: 1, b: null });
+    expect(result).toMatchObject({ changes: {}, conflicts: [], snapshotChanged: false });
+  });
+});
+
+// ─── Whole runs ──────────────────────────────────────────────
+
+type Table = Record<string, unknown>[];
+type Filter = (row: Record<string, unknown>) => boolean;
+
+/**
+ * An in-memory stand-in for the Supabase client: real rows, the filters the
+ * import uses, and the database rules it relies on (unique codes, locked
+ * events, status changes only through gems_set_event_status).
+ */
+function memoryDb(seed: Record<string, Table>) {
+  const tables: Record<string, Table> = seed;
+  const writes: Array<{ table: string; op: string }> = [];
+  let nextId = 1;
+  const read = (row: Record<string, unknown>, column: string) => {
+    const [base, key] = column.split("->>");
+    return key ? (row[base] as Record<string, unknown> | null)?.[key] ?? null : row[column] ?? null;
+  };
+  const UNIQUE: Record<string, string[]> = { gems_training_events: ["event_code"], gems_customers: ["customer_code"] };
+
+  const from = (table: string) => {
+    const rows = (tables[table] ??= []);
+    const filters: Filter[] = [];
+    let op: "select" | "insert" | "update" | "upsert" = "select";
+    let payload: Record<string, unknown>[] = [];
+    let conflictKeys: string[] = [];
+    let orderBy: string | null = null;
+    let descending = false;
+    let window: [number, number] | null = null;
+
+    const run = (): { data: unknown; error: { code?: string; message: string } | null } => {
+      if (op === "insert") {
+        for (const column of UNIQUE[table] ?? []) {
+          const taken = new Set<unknown>(rows.map((r) => r[column]).filter((v) => v !== null && v !== undefined));
+          for (const p of payload) {
+            if (p[column] !== null && p[column] !== undefined && taken.has(p[column])) {
+              return { data: null, error: { code: "23505", message: "duplicate key" } };
+            }
+            taken.add(p[column]);
+          }
+        }
+        const made = payload.map((p) => ({ id: `${table}-${nextId++}`, ...p }));
+        rows.push(...made);
+        writes.push({ table, op });
+        return { data: made, error: null };
+      }
+      if (op === "upsert") {
+        for (const p of payload) {
+          const existing = rows.find((r) => conflictKeys.every((k) => r[k] === p[k]));
+          if (existing) Object.assign(existing, p);
+          else rows.push({ ...p });
+        }
+        writes.push({ table, op });
+        return { data: null, error: null };
+      }
+      const matched = rows.filter((r) => filters.every((f) => f(r)));
+      if (op === "update") {
+        for (const row of matched) {
+          if (table === "gems_training_events") {
+            const values = payload[0];
+            if ("status_code" in values) return { data: null, error: { code: "P0001", message: "Change an event status with gems_set_event_status" } };
+            const unlockOnly = Object.keys(values).length === 1 && values.locked === false;
+            if (row.locked === true && !unlockOnly) return { data: null, error: { code: "P0001", message: `Event ${row.event_code} is locked` } };
+          }
+          Object.assign(row, payload[0]);
+        }
+        writes.push({ table, op });
+        return { data: null, error: null };
+      }
+      let out = [...matched];
+      if (orderBy) {
+        const column = orderBy;
+        out.sort((a, b) => (a[column]! < b[column]! ? -1 : a[column]! > b[column]! ? 1 : 0) * (descending ? -1 : 1));
+      }
+      if (window) out = out.slice(window[0], window[1] + 1);
+      return { data: out, error: null };
+    };
+
+    const builder = {
+      select: () => builder,
+      insert: (values: Record<string, unknown>[] | Record<string, unknown>) => ((op = "insert"), (payload = [values].flat()), builder),
+      update: (values: Record<string, unknown>) => ((op = "update"), (payload = [values]), builder),
+      upsert: (values: Record<string, unknown>[], opts: { onConflict: string }) => (
+        (op = "upsert"), (payload = values), (conflictKeys = opts.onConflict.split(",")), builder
+      ),
+      eq: (column: string, value: unknown) => (filters.push((r) => read(r, column) === value), builder),
+      in: (column: string, values: unknown[]) => (filters.push((r) => values.includes(read(r, column))), builder),
+      gte: (column: string, value: string) => (filters.push((r) => String(read(r, column)) >= value), builder),
+      not: (column: string, _is: string, _null: null) => (filters.push((r) => read(r, column) !== null), builder),
+      order: (column: string, opts?: { ascending?: boolean }) => ((orderBy = column), (descending = opts?.ascending === false), builder),
+      range: (start: number, end: number) => ((window = [start, end]), builder),
+      limit: (n: number) => ((window = [0, n - 1]), builder),
+      single: async () => {
+        const r = run();
+        return r.error ? r : { data: (r.data as unknown[])[0] ?? null, error: null };
+      },
+      maybeSingle: async () => {
+        const r = run();
+        return r.error ? r : { data: (r.data as unknown[])[0] ?? null, error: null };
+      },
+      then: (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(run()).then(ok, bad),
+    };
+    return builder;
+  };
+
+  const rpc = async (fn: string, args: Record<string, unknown>) => {
+    if (fn !== "gems_set_event_status") throw new Error(`unexpected rpc ${fn}`);
+    const row = (tables.gems_training_events ?? []).find((r) => r.id === args.p_event_id)!;
+    if (row.locked === true) return { data: null, error: { code: "P0001", message: `Event ${row.event_code} is locked` } };
+    row.status_code = args.p_status_code;
+    (tables.gems_event_status_history ??= []).push({ event_id: row.id, to_status: args.p_status_code, reason: args.p_reason });
+    writes.push({ table: "gems_training_events", op: "status" });
+    return { data: true, error: null };
+  };
+
+  return { client: { from, rpc }, tables, writes };
+}
+
+const INTEGRATION = "11111111-1111-4111-8111-111111111111";
+
+function mirrored(entity: string, gemsId: number, payload: Record<string, unknown>, missing = false) {
+  return { integration_id: INTEGRATION, entity, gems_id: String(gemsId), payload, missing_since: missing ? "2031-01-01T00:00:00Z" : null };
+}
+
+/** A small fictional GEMS, already mirrored, and an LMS with nothing imported. */
+function seed() {
+  return memoryDb({
+    external_integrations: [{ id: INTEGRATION, provider: "gems", is_active: true, config: {} }],
+    gems_event_statuses: [
+      { code: "scheduled", gems_label: "Scheduled" },
+      { code: "canceled", gems_label: "Canceled" },
+    ],
+    courses: [{ id: "course-1", metadata: { gems_course_code: "EX-101" } }, { id: "course-2", metadata: {} }],
+    users: [{ id: "user-5", email: "linked@example.test" }],
+    gems_mirror_records: [
+      mirrored("Division", 2, { divisionId: 2, divisionDescription: "Example Division", divisionAbbreviation: "EXD", isActive: true }),
+      mirrored("Customer", 1, { customerId: 1, customerName: "Example Agency A", customerCode: "EXA", city: "Exampleton", contactNo: "555-0100", isActive: true }),
+      mirrored("Customer", 3, { customerId: 3, customerName: "Former Agency", customerCode: "FRM", isActive: true }, true),
+      mirrored("CustomerDivision", 6, { customerDivisionId: 6, customerId: 1, divisionDescription: "Example Office", divisionAbbreviation: "EO", isActive: true }),
+      mirrored("CustomerDivision", 7, { customerDivisionId: 7, customerId: null, divisionDescription: "Orphan Office", isActive: true }),
+      mirrored("CourseLocation", 30, { courseLocationId: 30, name: "Example Hall", customerId: 1, city: "Exampleton", isActive: true }),
+      mirrored("CourseLocationPoc", 8, { courseLocationPocId: 8, courseLocationId: 30, name: "Pat Example", pocType: "both", emailAddress: "pat@example.test", isActive: true }),
+      mirrored("CourseProduct", 7, { courseProductId: 7, productCode: "EX-101", productDescription: "Example Course" }),
+      mirrored("Instructor", 4, { instructorId: 4, fullName: "Example Instructor", email: "nobody@example.test" }),
+      mirrored("Instructor", 5, { instructorId: 5, fullName: "Linked Instructor", email: "Linked@Example.test" }),
+      mirrored("TrainingEvent", 50, {
+        eventId: 50, eventCode: "2031-004", courseStatus: "Scheduled", startDate: "2031-03-03T00:00:00", endDate: "2031-03-05T00:00:00",
+        length: 3, courseProductId: 7, customerId: 1, custDivisionId: 6, divisionId: 2, courseLocationId: 30, trainingPocId: 8,
+        instructorId: 4, locked: false, archive: false,
+      }),
+      mirrored("TrainingEvent", 51, {
+        eventId: 51, eventCode: "2031-005", courseStatus: "Scheduled", startDate: "2031-04-01T00:00:00", endDate: "2031-04-01T00:00:00",
+        customerId: 1, divisionId: 2, instructorId: 5, locked: false, archive: false,
+      }),
+    ],
+  });
+}
+
+async function run(db: ReturnType<typeof memoryDb>, dryRun = false) {
+  vi.mocked(createServiceClient).mockReturnValue(db.client as never);
+  db.writes.length = 0;
+  return importGems({ dryRun, userId: "user-admin", now: new Date("2031-01-10T12:00:00Z") });
+}
+
+/** Change a mirrored record's fields, as a later mirror run would. */
+function gemsChanges(db: ReturnType<typeof memoryDb>, entity: string, gemsId: number, change: Record<string, unknown>) {
+  const record = db.tables.gems_mirror_records.find((r) => r.entity === entity && r.gems_id === String(gemsId))!;
+  record.payload = { ...(record.payload as object), ...change };
+}
+
+const lmsRow = (db: ReturnType<typeof memoryDb>, table: string, gemsId: number) =>
+  db.tables[table].find((r) => r.gems_id === gemsId) as Row & { id: string };
+
+describe("importGems", () => {
+  beforeEach(() => {
+    vi.mocked(createServiceClient).mockReset();
+  });
+
+  it("creates every record type, linked to each other, and records the run", async () => {
+    const db = seed();
+    const result = await run(db);
+
+    expect(result.status).toBe("completed");
+    expect(result.stats.division).toMatchObject({ in_gems: 1, created: 1 });
+    // The customer GEMS no longer returns is not created.
+    expect(result.stats.customer).toMatchObject({ in_gems: 1, created: 1, gone: 0 });
+    expect(result.stats.customer_division).toMatchObject({ in_gems: 2, created: 1, skipped: 1 });
+    expect(result.stats.event).toMatchObject({ in_gems: 2, created: 2 });
+    expect(result.issues).toEqual(["Customer division (GEMS id 7) was not imported: its customer is not in the LMS"]);
+
+    const customer = lmsRow(db, "gems_customers", 1);
+    const event = lmsRow(db, "gems_training_events", 50);
+    expect(event).toMatchObject({
+      event_code: "2031-004", status_code: "scheduled", customer_id: customer.id, course_id: "course-1",
+      customer_division_id: lmsRow(db, "gems_customer_divisions", 6).id,
+      division_id: lmsRow(db, "gems_divisions", 2).id,
+      training_location_id: lmsRow(db, "gems_locations", 30).id,
+      training_contact_id: lmsRow(db, "gems_contacts", 8).id,
+      instructor_user_id: null, gems_instructor_id: 4, gems_instructor_name: "Example Instructor",
+    });
+    expect(lmsRow(db, "gems_contacts", 8)).toMatchObject({ customer_id: customer.id, gems_source: "CourseLocationPoc" });
+    // An instructor whose GEMS email matches an LMS user is linked to them.
+    expect(lmsRow(db, "gems_training_events", 51).instructor_user_id).toBe("user-5");
+
+    expect(db.tables.gems_import_snapshots).toHaveLength(7);
+    expect(db.tables.gems_import_runs[0]).toMatchObject({ status: "completed", started_by: "user-admin", issues: result.issues });
+  });
+
+  it("changes nothing when run again", async () => {
+    const db = seed();
+    await run(db);
+    const result = await run(db);
+
+    expect(result.stats.event).toMatchObject({ in_gems: 2, created: 0, updated: 0, unchanged: 2 });
+    expect(result.stats.customer).toMatchObject({ created: 0, updated: 0, unchanged: 1 });
+    expect(db.writes.filter((w) => w.table !== "gems_import_runs")).toEqual([]);
+  });
+
+  it("writes nothing on a dry run, and counts what a run would do", async () => {
+    const db = seed();
+    const result = await run(db, true);
+
+    expect(result).toMatchObject({ dry_run: true, run_id: null, status: "completed" });
+    expect(result.stats.event).toMatchObject({ created: 2 });
+    expect(result.stats.customer_division).toMatchObject({ created: 1, skipped: 1 });
+    expect(db.writes).toEqual([]);
+    expect(db.tables.gems_customers ?? []).toEqual([]);
+  });
+
+  it("previews updates too without applying them", async () => {
+    const db = seed();
+    await run(db);
+    gemsChanges(db, "Customer", 1, { contactNo: "555-0199" });
+    gemsChanges(db, "TrainingEvent", 50, { courseStatus: "Canceled", length: 2 });
+
+    const preview = await run(db, true);
+    expect(preview.stats.customer).toMatchObject({ updated: 1 });
+    expect(preview.stats.event).toMatchObject({ updated: 1, unchanged: 1 });
+    expect(db.writes).toEqual([]);
+    expect(lmsRow(db, "gems_customers", 1).phone).toBe("555-0100");
+    expect(lmsRow(db, "gems_training_events", 50)).toMatchObject({ status_code: "scheduled", length_days: 3 });
+
+    // The real run that follows still has the changes to make.
+    expect((await run(db)).stats.event).toMatchObject({ updated: 1 });
+  });
+
+  it("follows a GEMS change, keeps an LMS edit, and reports a field changed in both until they agree", async () => {
+    const db = seed();
+    await run(db);
+    const customer = lmsRow(db, "gems_customers", 1);
+    customer.city = "Edited In LMS";
+    gemsChanges(db, "Customer", 1, { contactNo: "555-0199" });
+
+    const second = await run(db);
+    expect(second.stats.customer).toMatchObject({ updated: 1, kept_lms: 0 });
+    expect(customer).toMatchObject({ city: "Edited In LMS", phone: "555-0199" });
+
+    gemsChanges(db, "Customer", 1, { city: "Changed In GEMS" });
+    for (const _again of [1, 2]) {
+      const next = await run(db);
+      expect(next.stats.customer).toMatchObject({ updated: 0, kept_lms: 1, unchanged: 0 });
+      expect(next.issues).toContain("Customer (GEMS id 1): changed in both GEMS and the LMS, LMS kept: city");
+      expect(customer.city).toBe("Edited In LMS");
+    }
+
+    customer.city = "Changed In GEMS";
+    expect((await run(db)).stats.customer).toMatchObject({ kept_lms: 0, unchanged: 1 });
+  });
+
+  it("changes an event's status through the status function, so it is recorded", async () => {
+    const db = seed();
+    await run(db);
+    gemsChanges(db, "TrainingEvent", 50, { courseStatus: "Canceled", length: 2 });
+
+    const result = await run(db);
+    expect(result.stats.event).toMatchObject({ updated: 1 });
+    expect(lmsRow(db, "gems_training_events", 50)).toMatchObject({ status_code: "canceled", length_days: 2 });
+    expect(db.tables.gems_event_status_history).toEqual([
+      expect.objectContaining({ to_status: "canceled", reason: "Changed in GEMS" }),
+    ]);
+  });
+
+  it("leaves an event locked in the LMS alone, and unlocks first when GEMS has unlocked it", async () => {
+    const db = seed();
+    gemsChanges(db, "TrainingEvent", 50, { locked: true });
+    await run(db);
+    const event = lmsRow(db, "gems_training_events", 50);
+    expect(event.locked).toBe(true);
+
+    gemsChanges(db, "TrainingEvent", 50, { length: 5 });
+    const refused = await run(db);
+    expect(refused.stats.event).toMatchObject({ updated: 0, skipped: 1 });
+    expect(refused.issues).toContain("Event 2031-004 was not updated: it is locked in the LMS");
+    expect(event.length_days).toBe(3);
+
+    gemsChanges(db, "TrainingEvent", 50, { locked: false });
+    const followed = await run(db);
+    expect(followed.stats.event).toMatchObject({ updated: 1, skipped: 0 });
+    expect(event).toMatchObject({ locked: false, length_days: 5 });
+  });
+
+  it("leaves out only the event whose code the LMS already uses", async () => {
+    const db = seed();
+    db.tables.gems_training_events = [{ id: "lms-own", gems_id: null, event_code: "2031-005", locked: false }];
+
+    const result = await run(db);
+    expect(result.stats.event).toMatchObject({ created: 1, skipped: 1 });
+    expect(result.issues).toContain("Event 2031-005 was not imported: its code is already used by another record in the LMS");
+    expect(lmsRow(db, "gems_training_events", 50)).toBeDefined();
+  });
+
+  it("counts a record GEMS no longer returns and leaves it as it is", async () => {
+    const db = seed();
+    await run(db);
+    db.tables.gems_mirror_records.find((r) => r.entity === "Customer" && r.gems_id === "1")!.missing_since = "2031-01-09T00:00:00Z";
+
+    const result = await run(db);
+    expect(result.stats.customer).toMatchObject({ in_gems: 0, gone: 1, updated: 0 });
+    expect(lmsRow(db, "gems_customers", 1)).toMatchObject({ name: "Example Agency A", is_active: true });
+  });
+
+  it("does not start while another import is running", async () => {
+    const db = seed();
+    db.tables.gems_import_runs = [{ id: "other", status: "running", started_at: "2031-01-10T11:55:00Z" }];
+
+    const result = await run(db);
+    expect(result).toMatchObject({ status: "skipped", reason: "Another GEMS import is in progress" });
+    expect(db.writes).toEqual([]);
+  });
+
+  it("stops with a partial run when it is out of time, and carries on next run", async () => {
+    const db = seed();
+    vi.mocked(createServiceClient).mockReturnValue(db.client as never);
+    const first = await importGems({ dryRun: false, userId: null, timeBudgetMs: -1 });
+    expect(first.status).toBe("partial");
+    expect(first.issues).toEqual(["Out of time creating gems_divisions; run the import again to carry on"]);
+    expect(db.tables.gems_customers ?? []).toEqual([]);
+
+    expect((await run(db)).stats.event).toMatchObject({ created: 2 });
+  });
+
+  it("refuses to guess between two GEMS integrations", async () => {
+    const db = seed();
+    db.tables.external_integrations.push({ id: "second", provider: "gems", is_active: true, config: {} });
+    vi.mocked(createServiceClient).mockReturnValue(db.client as never);
+    await expect(importGems({ dryRun: true, userId: null })).rejects.toThrow(/more than one/);
+  });
+});

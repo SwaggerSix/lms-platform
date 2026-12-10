@@ -1,0 +1,591 @@
+import { createServiceClient } from "@/lib/supabase/service";
+import { loadPortalInstructorMap } from "@/lib/integrations/gems/sync";
+import { getField } from "@/lib/integrations/gems/mirror/plan";
+import {
+  IMPORT_TARGETS,
+  mapContact,
+  mapCustomer,
+  mapCustomerDivision,
+  mapDivision,
+  mapEvent,
+  mapLocation,
+  type MapContext,
+  type Mapped,
+  type Row,
+  type TargetKey,
+} from "./mapping";
+import { mergeRecord } from "./merge";
+
+// ─────────────────────────────────────────────────────────────────
+// GEMS import: copy the read-only GEMS mirror into the LMS's own GEMS
+// tables. Reads only the mirror (never GEMS itself) and can be run again
+// and again: it creates what is missing, follows later GEMS changes, and
+// never overwrites a change made in the LMS (see merge.ts).
+//
+// Record types go in the order their links need: divisions, customers,
+// customer divisions, locations, contacts, then events.
+//
+// A dry run does all the reading and deciding and writes nothing.
+// ─────────────────────────────────────────────────────────────────
+
+type Service = ReturnType<typeof createServiceClient>;
+
+export interface TargetStats {
+  /** Records GEMS has now. */
+  in_gems: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  /** Records where GEMS changed a field the LMS had changed too; the LMS value was kept. */
+  kept_lms: number;
+  /** Records that could not be imported or updated; each has an issue. */
+  skipped: number;
+  /** Records in the LMS that GEMS no longer returns. They are left as they are. */
+  gone: number;
+}
+
+export interface GemsImportResult {
+  run_id: string | null;
+  dry_run: boolean;
+  status: "completed" | "partial" | "failed" | "skipped";
+  reason?: string;
+  stats: Record<TargetKey, TargetStats>;
+  /** What was skipped or kept and why: ids, codes and column names, never names of people or customers. */
+  issues: string[];
+  /** Issues beyond the first MAX_ISSUES, counted but not listed. */
+  issues_not_listed: number;
+}
+
+interface TargetDef {
+  key: TargetKey;
+  table: string;
+  /** Mirror entity the records come from. */
+  entity: string;
+  /** For tables shared by several GEMS sources (locations, contacts). */
+  gemsSource?: string;
+  map(payload: unknown, ctx: MapContext): Mapped;
+  /** How an issue names a record: its GEMS id, or an event's code. */
+  label(gemsId: number, payload: unknown): string;
+}
+
+const byGemsId = (what: string) => (gemsId: number) => `${what} (GEMS id ${gemsId})`;
+
+const TARGETS: readonly TargetDef[] = [
+  { key: "division", table: "gems_divisions", entity: "Division", map: mapDivision, label: byGemsId("Division") },
+  { key: "customer", table: "gems_customers", entity: "Customer", map: mapCustomer, label: byGemsId("Customer") },
+  {
+    key: "customer_division",
+    table: "gems_customer_divisions",
+    entity: "CustomerDivision",
+    map: mapCustomerDivision,
+    label: byGemsId("Customer division"),
+  },
+  {
+    key: "location",
+    table: "gems_locations",
+    entity: "CourseLocation",
+    gemsSource: "CourseLocation",
+    map: mapLocation,
+    label: byGemsId("Location"),
+  },
+  {
+    key: "contact",
+    table: "gems_contacts",
+    entity: "CourseLocationPoc",
+    gemsSource: "CourseLocationPoc",
+    map: mapContact,
+    label: byGemsId("Contact"),
+  },
+  {
+    key: "event",
+    table: "gems_training_events",
+    entity: "TrainingEvent",
+    map: mapEvent,
+    label: (gemsId, payload) => {
+      const code = getField(payload, "eventCode");
+      return typeof code === "string" && code !== "" ? `Event ${code}` : `Event (GEMS id ${gemsId})`;
+    },
+  },
+];
+
+/** Rows per read; also PostgREST's usual ceiling for one response. */
+const PAGE = 1000;
+/** Records created per insert. */
+const CREATE_BATCH = 200;
+/** Stop writing this long after starting, to finish inside the 300 s function limit. */
+const TIME_BUDGET_MS = 230_000;
+/** A run still "running" after this long is taken to have died. */
+const STALE_RUN_MS = 15 * 60_000;
+/** Most issues kept on a run, so one bad list cannot bloat the log. */
+const MAX_ISSUES = 200;
+
+interface MirrorRow {
+  gemsId: number;
+  payload: Record<string, unknown>;
+  missing: boolean;
+}
+
+function emptyStats(): TargetStats {
+  return { in_gems: 0, created: 0, updated: 0, unchanged: 0, kept_lms: 0, skipped: 0, gone: 0 };
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Every row a query returns, a page at a time. `page` must apply a stable order. */
+async function readAll<T>(
+  what: string,
+  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) throw new Error(`Reading ${what}: ${error.message}`);
+    const rows = (data ?? []) as T[];
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
+  }
+}
+
+async function loadMirror(service: Service, integrationId: string, entity: string): Promise<MirrorRow[]> {
+  const rows = await readAll<{ gems_id: string; payload: Record<string, unknown>; missing_since: string | null }>(
+    `mirrored ${entity}`,
+    (from, to) =>
+      service
+        .from("gems_mirror_records")
+        .select("gems_id, payload, missing_since")
+        .eq("integration_id", integrationId)
+        .eq("entity", entity)
+        .order("gems_id", { ascending: true })
+        .range(from, to)
+  );
+  return rows
+    .map((r) => ({ gemsId: Number(r.gems_id), payload: r.payload, missing: r.missing_since !== null }))
+    .filter((r) => Number.isInteger(r.gemsId))
+    .sort((a, b) => a.gemsId - b.gemsId);
+}
+
+/** LMS users by lower-cased email, for the emails given. */
+async function loadUsersByEmail(service: Service, emails: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const wanted = [...new Set(emails.map((e) => e.toLowerCase()))];
+  for (let i = 0; i < wanted.length; i += 100) {
+    const { data, error } = await service.from("users").select("id, email").in("email", wanted.slice(i, i + 100));
+    if (error) throw new Error(`Reading users: ${error.message}`);
+    for (const u of data ?? []) out.set(String(u.email).toLowerCase(), u.id as string);
+  }
+  return out;
+}
+
+function emailOf(payload: unknown): string | null {
+  const v = getField(payload, "email");
+  return typeof v === "string" && v.trim() !== "" ? v.trim().toLowerCase() : null;
+}
+
+function nameOf(payload: unknown): string | null {
+  const full = getField(payload, "fullName");
+  if (typeof full === "string" && full.trim() !== "") return full.trim();
+  const parts = [getField(payload, "firstName"), getField(payload, "lastName")]
+    .filter((p): p is string => typeof p === "string" && p.trim() !== "")
+    .map((p) => p.trim());
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
+/** Everything the mappers look up, read once before any record is mapped. */
+async function loadLookups(
+  service: Service,
+  integrationId: string,
+  note: (issue: string) => void
+): Promise<Omit<MapContext, "idOf">> {
+  const [statuses, courses, products, instructors, managers, locations] = await Promise.all([
+    service.from("gems_event_statuses").select("code, gems_label"),
+    service.from("courses").select("id, metadata").not("metadata->>gems_course_code", "is", null).limit(PAGE),
+    loadMirror(service, integrationId, "CourseProduct"),
+    loadMirror(service, integrationId, "Instructor"),
+    loadMirror(service, integrationId, "ProgramManager"),
+    loadMirror(service, integrationId, "CourseLocation"),
+  ]);
+  if (statuses.error) throw new Error(`Reading event statuses: ${statuses.error.message}`);
+  if (courses.error) throw new Error(`Reading courses: ${courses.error.message}`);
+
+  const userByEmail = await loadUsersByEmail(
+    service,
+    [...instructors, ...managers].map((r) => emailOf(r.payload)).filter((e): e is string => e !== null)
+  );
+  // The partner portal's mapping first, the GEMS email as a fallback: the
+  // same order the ILT session sync uses.
+  const portalUsers = await loadPortalInstructorMap(service, note);
+
+  const positiveInt = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
+  const text = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  const userFor = (payload: unknown) => {
+    const email = emailOf(payload);
+    return email === null ? null : userByEmail.get(email) ?? null;
+  };
+
+  return {
+    statusByGemsLabel: new Map(
+      (statuses.data ?? [])
+        .filter((s) => typeof s.gems_label === "string")
+        .map((s) => [String(s.gems_label).toLowerCase(), s.code as string])
+    ),
+    productCodeById: new Map(
+      products.flatMap((p) => {
+        const code = text(getField(p.payload, "productCode"));
+        return code === null ? [] : [[p.gemsId, code] as const];
+      })
+    ),
+    courseIdByProductCode: new Map(
+      (courses.data ?? []).flatMap((c) => {
+        const code = text((c.metadata as Record<string, unknown> | null)?.gems_course_code);
+        return code === null ? [] : [[code.toLowerCase(), c.id as string] as const];
+      })
+    ),
+    instructors: new Map(
+      instructors.map((i) => [
+        i.gemsId,
+        { name: nameOf(i.payload), userId: portalUsers.get(i.gemsId) ?? userFor(i.payload) },
+      ])
+    ),
+    programManagerUserIds: new Map(
+      managers.flatMap((m) => {
+        const userId = userFor(m.payload);
+        return userId === null ? [] : [[m.gemsId, userId] as const];
+      })
+    ),
+    locationCustomerGemsId: new Map(locations.map((l) => [l.gemsId, positiveInt(getField(l.payload, "customerId"))])),
+  };
+}
+
+/** The one active GEMS integration whose mirror the import reads. */
+async function findIntegration(service: Service): Promise<string> {
+  const { data, error } = await service
+    .from("external_integrations")
+    .select("id")
+    .eq("provider", "gems")
+    .eq("is_active", true)
+    .limit(2);
+  if (error) throw new Error(`Reading the GEMS integration: ${error.message}`);
+  if (!data || data.length === 0) throw new Error("There is no active GEMS integration to import from");
+  // LMS records carry only GEMS's own key, so two GEMS systems cannot be told apart.
+  if (data.length > 1) throw new Error("There is more than one active GEMS integration; the import needs exactly one");
+  return data[0].id as string;
+}
+
+export interface ImportOptions {
+  dryRun: boolean;
+  /** Who started the run; recorded on the run and on status changes. */
+  userId: string | null;
+  now?: Date;
+  timeBudgetMs?: number;
+}
+
+export async function importGems(options: ImportOptions): Promise<GemsImportResult> {
+  const service = createServiceClient();
+  const now = options.now ?? new Date();
+  const deadline = Date.now() + (options.timeBudgetMs ?? TIME_BUDGET_MS);
+  const result: GemsImportResult = {
+    run_id: null,
+    dry_run: options.dryRun,
+    status: "completed",
+    stats: Object.fromEntries(IMPORT_TARGETS.map((t) => [t, emptyStats()])) as Record<TargetKey, TargetStats>,
+    issues: [],
+    issues_not_listed: 0,
+  };
+  const note = (issue: string) => {
+    if (result.issues.length < MAX_ISSUES) result.issues.push(issue);
+    else result.issues_not_listed++;
+  };
+
+  const integrationId = await findIntegration(service);
+
+  if (!options.dryRun) {
+    // One writing run at a time.
+    const { data: running } = await service
+      .from("gems_import_runs")
+      .select("id")
+      .eq("status", "running")
+      .gte("started_at", new Date(now.getTime() - STALE_RUN_MS).toISOString())
+      .limit(1);
+    if (running && running.length > 0) {
+      return { ...result, status: "skipped", reason: "Another GEMS import is in progress" };
+    }
+    const { data: run, error } = await service
+      .from("gems_import_runs")
+      .insert({ started_by: options.userId, started_at: now.toISOString(), status: "running" })
+      .select("id")
+      .single();
+    if (error || !run) throw new Error(`Could not start a GEMS import run: ${error?.message ?? "no row"}`);
+    result.run_id = run.id as string;
+  }
+
+  try {
+    const lookups = await loadLookups(service, integrationId, note);
+    const ids = new Map<TargetKey, Map<number, string>>(IMPORT_TARGETS.map((t) => [t, new Map()]));
+    const ctx: MapContext = {
+      ...lookups,
+      idOf: (target, gemsId) => (gemsId === null ? null : ids.get(target)!.get(gemsId) ?? null),
+    };
+    const state: RunState = { service, integrationId, options, deadline, nowIso: now.toISOString(), ctx, ids, note };
+
+    for (const def of TARGETS) {
+      const finished = await importTarget(def, state, result.stats[def.key]);
+      if (!finished) {
+        result.status = "partial";
+        break;
+      }
+    }
+  } catch (err) {
+    note(message(err));
+    result.status = "failed";
+  }
+
+  if (result.run_id !== null) {
+    await service
+      .from("gems_import_runs")
+      .update({
+        status: result.status,
+        completed_at: new Date().toISOString(),
+        stats: result.stats,
+        issues: result.issues,
+      })
+      .eq("id", result.run_id);
+  }
+  return result;
+}
+
+interface RunState {
+  service: Service;
+  integrationId: string;
+  options: ImportOptions;
+  deadline: number;
+  nowIso: string;
+  ctx: MapContext;
+  /** GEMS id → LMS id of every record in the LMS, by record type; filled as each type is imported. */
+  ids: Map<TargetKey, Map<number, string>>;
+  note: (issue: string) => void;
+}
+
+interface Snapshot {
+  target: TargetKey;
+  record_id: string;
+  snapshot: Row;
+  last_imported_at: string;
+}
+
+/**
+ * Import one record type. Returns false when it stopped early (out of
+ * time, or a write failed), which makes the run partial and stops the
+ * record types after it, since they link to this one.
+ */
+async function importTarget(def: TargetDef, state: RunState, stats: TargetStats): Promise<boolean> {
+  const { service, ctx, note, options } = state;
+  const idMap = state.ids.get(def.key)!;
+  const mirror = await loadMirror(service, state.integrationId, def.entity);
+
+  // Map first: the mapped columns say which columns to read back.
+  const mappedRecords = mirror
+    .filter((record) => !record.missing)
+    .map((record) => ({ record, label: def.label(record.gemsId, record.payload), mapped: def.map(record.payload, ctx) }));
+  const firstMapped = mappedRecords.find((m) => !("skip" in m.mapped))?.mapped;
+  const mappedColumns = firstMapped && !("skip" in firstMapped) ? Object.keys(firstMapped.fields) : [];
+  const columns = ["id", "gems_id", ...(def.key === "event" ? ["event_code"] : []), ...mappedColumns];
+
+  const current = new Map<number, Row & { id: string }>();
+  const rows = await readAll<Row & { id: string; gems_id: number | null }>(def.table, (from, to) => {
+    let query = service.from(def.table).select(columns.join(", ")).not("gems_id", "is", null);
+    if (def.gemsSource) query = query.eq("gems_source", def.gemsSource);
+    return query.order("gems_id", { ascending: true }).range(from, to);
+  });
+  for (const row of rows) {
+    if (typeof row.gems_id !== "number") continue;
+    current.set(row.gems_id, row);
+    idMap.set(row.gems_id, row.id);
+  }
+  stats.gone = mirror.filter((record) => record.missing && current.has(record.gemsId)).length;
+
+  const snapshots = new Map<string, Row>();
+  for (const s of await readAll<{ record_id: string; snapshot: Row }>(`${def.key} import snapshots`, (from, to) =>
+    service
+      .from("gems_import_snapshots")
+      .select("record_id, snapshot")
+      .eq("target", def.key)
+      .order("record_id", { ascending: true })
+      .range(from, to)
+  )) {
+    snapshots.set(s.record_id, s.snapshot);
+  }
+
+  const toCreate: Array<{ gemsId: number; label: string; insert: Row; fields: Row }> = [];
+  const toSnapshot: Snapshot[] = [];
+  const snapshotOf = (recordId: string, snapshot: Row): Snapshot => ({
+    target: def.key,
+    record_id: recordId,
+    snapshot,
+    last_imported_at: state.nowIso,
+  });
+  let finished = true;
+
+  for (const { record, label, mapped } of mappedRecords) {
+    const existing = current.get(record.gemsId);
+    stats.in_gems++;
+    if ("skip" in mapped) {
+      stats.skipped++;
+      note(`${label} was not imported: ${mapped.skip}`);
+      continue;
+    }
+    for (const n of mapped.notes) note(`${label}: ${n}`);
+
+    if (!existing) {
+      toCreate.push({ gemsId: record.gemsId, label, insert: { ...mapped.create, ...mapped.fields }, fields: mapped.fields });
+      continue;
+    }
+
+    if (def.key === "event" && existing.event_code !== mapped.create.event_code) {
+      note(`${label}: GEMS has changed its event code; the LMS keeps ${String(existing.event_code)}`);
+    }
+    const merge = mergeRecord(mapped.fields, snapshots.get(existing.id) ?? null, existing);
+    if (merge.conflicts.length > 0) {
+      stats.kept_lms++;
+      note(`${label}: changed in both GEMS and the LMS, LMS kept: ${merge.conflicts.join(", ")}`);
+    }
+    if (Object.keys(merge.changes).length === 0) {
+      if (merge.conflicts.length === 0) stats.unchanged++;
+      if (merge.snapshotChanged) toSnapshot.push(snapshotOf(existing.id, merge.snapshot));
+      continue;
+    }
+
+    if (Date.now() > state.deadline) {
+      note(`Out of time updating ${def.table}; run the import again to carry on`);
+      finished = false;
+      break;
+    }
+    const failure = options.dryRun ? null : await applyChanges(def, state, existing, merge.changes);
+    if (failure === null) {
+      stats.updated++;
+      toSnapshot.push(snapshotOf(existing.id, merge.snapshot));
+    } else {
+      stats.skipped++;
+      note(`${label} was not updated: ${failure}`);
+    }
+  }
+
+  for (let i = 0; finished && i < toCreate.length; i += CREATE_BATCH) {
+    if (Date.now() > state.deadline) {
+      note(`Out of time creating ${def.table}; run the import again to carry on`);
+      finished = false;
+      break;
+    }
+    const batch = toCreate.slice(i, i + CREATE_BATCH);
+    for (const made of await createRecords(def, state, batch, stats)) {
+      idMap.set(made.gemsId, made.id);
+      toSnapshot.push(snapshotOf(made.id, made.fields));
+    }
+  }
+
+  if (!options.dryRun) {
+    for (let i = 0; i < toSnapshot.length; i += CREATE_BATCH) {
+      const { error } = await service
+        .from("gems_import_snapshots")
+        .upsert(toSnapshot.slice(i, i + CREATE_BATCH), { onConflict: "target,record_id" });
+      if (error) {
+        // The records themselves are written. Without a snapshot the next
+        // run compares each one afresh and keeps any LMS value that differs.
+        note(`Saving what was imported for ${def.table} failed: ${error.message}`);
+        finished = false;
+        break;
+      }
+    }
+  }
+  return finished;
+}
+
+/**
+ * Create a batch of records in one insert. If the database refuses the
+ * batch (one duplicate code, say), each record is tried by itself so that
+ * only the bad one is left out.
+ */
+async function createRecords(
+  def: TargetDef,
+  state: RunState,
+  batch: Array<{ gemsId: number; label: string; insert: Row; fields: Row }>,
+  stats: TargetStats
+): Promise<Array<{ gemsId: number; id: string; fields: Row }>> {
+  if (state.options.dryRun) {
+    stats.created += batch.length;
+    // A stand-in id, so records that link to this one count as linked.
+    return batch.map((b) => ({ gemsId: b.gemsId, id: `dry-run:${def.key}:${b.gemsId}`, fields: b.fields }));
+  }
+
+  const insert = (rows: Row[]) => state.service.from(def.table).insert(rows).select("id, gems_id");
+  const made: Array<{ gemsId: number; id: string; fields: Row }> = [];
+  const keep = (data: unknown) => {
+    const fieldsByGemsId = new Map(batch.map((b) => [b.gemsId, b.fields]));
+    for (const row of (data ?? []) as Array<{ id: string; gems_id: number }>) {
+      made.push({ gemsId: row.gems_id, id: row.id, fields: fieldsByGemsId.get(row.gems_id)! });
+    }
+  };
+
+  const whole = await insert(batch.map((b) => b.insert));
+  if (!whole.error) {
+    keep(whole.data);
+  } else {
+    for (const one of batch) {
+      const single = await insert([one.insert]);
+      if (single.error) {
+        stats.skipped++;
+        state.note(`${one.label} was not imported: ${refusal(single.error)}`);
+      } else {
+        keep(single.data);
+      }
+    }
+  }
+  stats.created += made.length;
+  return made;
+}
+
+/** Why the database refused a write, in words an administrator can act on. */
+function refusal(error: { code?: string; message: string }): string {
+  if (error.code === "23505") return "its code is already used by another record in the LMS";
+  if (error.code === "23503") return "it links to a record that is not in the LMS";
+  return error.message;
+}
+
+/**
+ * Apply GEMS's changes to one LMS record. Returns null when done, or why
+ * not. Events follow the database's own rules: a status changes only
+ * through gems_set_event_status (so it is recorded in the history), and a
+ * locked event is not touched unless GEMS has unlocked it, which is done
+ * as an update of its own first.
+ */
+async function applyChanges(
+  def: TargetDef,
+  state: RunState,
+  existing: Row & { id: string },
+  changes: Row
+): Promise<string | null> {
+  const { service } = state;
+  const { status_code: status, ...rest } = changes;
+  const update = async (values: Row) => {
+    const { error } = await service.from(def.table).update(values).eq("id", existing.id);
+    return error ? refusal(error) : null;
+  };
+
+  if (def.key === "event" && existing.locked === true) {
+    if (rest.locked !== false) return "it is locked in the LMS";
+    const unlocked = await update({ locked: false });
+    if (unlocked !== null) return unlocked;
+    delete rest.locked;
+  }
+  if (def.key === "event" && status !== undefined) {
+    const { error } = await service.rpc("gems_set_event_status", {
+      p_event_id: existing.id,
+      p_status_code: status,
+      p_user_id: state.options.userId,
+      p_reason: "Changed in GEMS",
+    });
+    if (error) return refusal(error);
+  }
+  return Object.keys(rest).length > 0 ? update(rest) : null;
+}

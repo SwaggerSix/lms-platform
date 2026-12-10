@@ -6,6 +6,7 @@ export const EVENT_COLUMNS = [
   "customer_id", "customer_division_id", "division_id", "training_location_id", "training_contact_id",
   "shipping_location_id", "shipping_contact_id", "start_date", "end_date", "start_time", "end_time",
   "time_zone", "length_days", "expected_students", "instructor_user_id", "gems_instructor_id",
+  "gems_instructor_name",
   "instructor_status", "program_manager_user_id", "logistics_manager_user_id", "ordered_by_user_id",
   "order_date", "material_delivery_date", "scheduled_delivery_date", "print_order_no",
   "deliver_materials_by_email", "deliver_materials_by_print", "course_notes", "management_notes",

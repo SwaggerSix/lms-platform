@@ -31,6 +31,8 @@ interface EventRow {
   end_date: string;
   expected_students: number | null;
   instructor_user_id: string | null;
+  /** The instructor's name in GEMS, for an imported event whose instructor has no LMS account. */
+  gems_instructor_name: string | null;
   locked: boolean;
   archived: boolean;
   customer: { id: string; name: string } | null;
@@ -224,7 +226,11 @@ export default function EventsList({ canEdit }: { canEdit: boolean }) {
                       EVENT_TYPE_OPTIONS.find((t) => t.value === row.event_type)?.label}
                   </TableCell>
                   <TableCell>{row.customer?.name ?? ""}</TableCell>
-                  <TableCell>{row.instructor_user_id ? peopleNames.get(row.instructor_user_id) ?? "" : ""}</TableCell>
+                  <TableCell>
+                    {row.instructor_user_id
+                      ? peopleNames.get(row.instructor_user_id) ?? ""
+                      : row.gems_instructor_name ?? ""}
+                  </TableCell>
                   <TableCell className="text-right">{row.expected_students ?? ""}</TableCell>
                   <TableCell>
                     <EventStatusBadge code={row.status_code} label={statusLabels.get(row.status_code)} />
