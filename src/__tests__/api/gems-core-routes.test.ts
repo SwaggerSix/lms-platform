@@ -15,6 +15,7 @@ import * as access from "@/app/api/gems/access/route";
 import * as me from "@/app/api/gems/me/route";
 import * as people from "@/app/api/gems/people/route";
 import * as reference from "@/app/api/gems/reference/route";
+import * as matches from "@/app/api/gems/matches/route";
 
 // GEMS routes: who gets in, and what reaches the database. All data is fictional.
 
@@ -44,7 +45,7 @@ function fakeService(opts: { grants?: string[]; respond?: (call: Call) => { data
     const call: Call = { table, op: "select", filters: [] };
     calls.push(call);
     const b: Record<string, unknown> = {};
-    for (const op of ["insert", "update"]) {
+    for (const op of ["insert", "update", "upsert", "delete"]) {
       b[op] = (payload: unknown) => {
         call.op = op;
         call.payload = payload;
@@ -366,13 +367,137 @@ describe("lookups for the screens", () => {
       grants: ["gems.finance.view"],
       respond: (c) =>
         c.table === "courses"
-          ? { data: [{ id: "c1", title: "Sample Course", metadata: { gems_course_code: "SC-101" } }, { id: "c2", title: "No Code", metadata: null }] }
+          ? {
+              data: [
+                { id: "c1", title: "Sample Course", status: "published", slug: "sample-course", metadata: { gems_course_code: "SC-101" } },
+                { id: "c2", title: "No Code", status: "archived", slug: "no-code", metadata: null },
+              ],
+            }
           : { data: [] },
     });
     const body = await (await reference.GET()).json();
     expect(body.courses).toEqual([
-      { id: "c1", title: "Sample Course", gems_course_code: "SC-101" },
-      { id: "c2", title: "No Code", gems_course_code: null },
+      { id: "c1", title: "Sample Course", status: "published", slug: "sample-course", gems_course_code: "SC-101" },
+      { id: "c2", title: "No Code", status: "archived", slug: "no-code", gems_course_code: null },
     ]);
+  });
+});
+
+describe("GEMS matches", () => {
+  const COURSE = "dddddddd-0000-4000-8000-000000000001";
+  const put = (body: unknown) => matches.PUT(req("/api/gems/matches", "PUT", body));
+  const writes = (calls: Call[]) => calls.filter((c) => c.op !== "select");
+
+  it("is for GEMS administrators only", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.schedule", "gems.finance.edit"] });
+    expect((await matches.GET()).status).toBe(403);
+    expect((await put({ kind: "course", gems_id: 7, target_id: COURSE })).status).toBe(403);
+    expect(calls.every((c) => c.table === "gems_access_grants")).toBe(true);
+  });
+
+  it("lists the GEMS courses and instructors the events use, each with its match", async () => {
+    signIn("manager");
+    const { calls } = fakeService({
+      grants: ["gems.admin"],
+      respond: (c) =>
+        ({
+          gems_course_usage: {
+            data: [
+              { gems_course_product_id: 7, product_code: "SC-101", name: "Sample Course", events: 12, linked_events: 12 },
+              { gems_course_product_id: 9, product_code: null, name: "Course Without A Code", events: 3, linked_events: 0 },
+            ],
+          },
+          gems_course_matches: { data: [{ gems_course_product_id: 9, course_id: COURSE }, { gems_course_product_id: 44, course_id: COURSE }] },
+          gems_instructor_usage: { data: [{ gems_instructor_id: 4, name: "Example Instructor", events: 5, linked_events: 0 }] },
+          gems_instructor_matches: { data: [] },
+        })[c.table] ?? {},
+    });
+
+    const res = await matches.GET();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      courses: [
+        { gems_id: 7, code: "SC-101", name: "Sample Course", events: 12, linked_events: 12, match_id: null },
+        { gems_id: 9, code: null, name: "Course Without A Code", events: 3, linked_events: 0, match_id: COURSE },
+      ],
+      instructors: [{ gems_id: 4, code: null, name: "Example Instructor", events: 5, linked_events: 0, match_id: null }],
+    });
+    // Counted by the database, never by reading the events themselves.
+    expect(calls.some((c) => c.table === "gems_training_events")).toBe(false);
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it("saves a course match under GEMS's course id, with who made it", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.admin"] });
+    const res = await put({ kind: "course", gems_id: 9, target_id: COURSE });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ kind: "course", gems_id: 9, target_id: COURSE });
+    expect(writes(calls)).toHaveLength(1);
+    expect(writes(calls)[0]).toMatchObject({
+      table: "gems_course_matches",
+      op: "upsert",
+      payload: { gems_course_product_id: 9, course_id: COURSE, updated_by: USER },
+    });
+    // A match writes nothing to the events: the import applies it.
+    expect(calls.some((c) => c.table === "gems_training_events")).toBe(false);
+  });
+
+  it("removes a match when the target is null", async () => {
+    signIn("manager");
+    const { calls } = fakeService({ grants: ["gems.admin"] });
+    expect((await put({ kind: "instructor", gems_id: 4, target_id: null })).status).toBe(200);
+    expect(writes(calls)).toEqual([
+      { table: "gems_instructor_matches", op: "delete", payload: undefined, filters: [["eq", ["gems_instructor_id", 4]]] },
+    ]);
+  });
+
+  it("matches an instructor only to an active member of staff", async () => {
+    signIn("manager");
+    let found: unknown = null;
+    const { calls } = fakeService({ grants: ["gems.admin"], respond: (c) => (c.table === "users" ? { data: found } : {}) });
+
+    const refused = await put({ kind: "instructor", gems_id: 4, target_id: OTHER });
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toBe("Choose an active member of staff");
+    expect(writes(calls)).toEqual([]);
+    expect(calls.find((c) => c.table === "users")!.filters).toEqual([
+      ["eq", ["id", OTHER]],
+      ["eq", ["status", "active"]],
+      ["in", ["role", ["instructor", "manager", "admin", "super_admin"]]],
+    ]);
+
+    found = { id: OTHER };
+    expect((await put({ kind: "instructor", gems_id: 4, target_id: OTHER })).status).toBe(200);
+    expect(writes(calls)).toHaveLength(1);
+    expect(writes(calls)[0]).toMatchObject({
+      table: "gems_instructor_matches",
+      op: "upsert",
+      payload: { gems_instructor_id: 4, user_id: OTHER, updated_by: USER },
+    });
+  });
+
+  it("answers 400 for a course that does not exist, and for a request it cannot read", async () => {
+    signIn("manager");
+    const { calls } = fakeService({
+      grants: ["gems.admin"],
+      respond: (c) => (c.op === "upsert" ? { error: { code: "23503", message: "violates foreign key constraint" } } : {}),
+    });
+    expect((await put({ kind: "course", gems_id: 9, target_id: COURSE })).status).toBe(400);
+
+    const before = writes(calls).length;
+    for (const bad of [
+      { kind: "customer", gems_id: 9, target_id: COURSE },
+      { kind: "course", gems_id: 0, target_id: COURSE },
+      { kind: "course", gems_id: 1.5, target_id: COURSE },
+      { kind: "course", gems_id: "9", target_id: COURSE },
+      { kind: "course", gems_id: 9, target_id: "not-an-id" },
+      { kind: "course", gems_id: 9 },
+      { kind: "course", gems_id: 9, target_id: COURSE, updated_by: OTHER },
+    ]) {
+      expect((await put(bad)).status).toBe(400);
+    }
+    expect(writes(calls)).toHaveLength(before);
   });
 });

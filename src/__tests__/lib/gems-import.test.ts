@@ -23,7 +23,11 @@ function context(overrides: Partial<MapContext> = {}): MapContext {
   return {
     idOf: (target, gemsId) => (gemsId === null ? null : `${target}-${gemsId}`),
     statusByGemsLabel: new Map([["scheduled", "scheduled"], ["canceled", "canceled"]]),
-    productCodeById: new Map([[7, "EX-101"]]),
+    products: new Map([
+      [7, { code: "EX-101", name: "Example Course" }],
+      [9, { code: null, name: "Course Without A Code" }],
+    ]),
+    courseIdByProductId: new Map(),
     courseIdByProductCode: new Map([["ex-101", "course-1"]]),
     instructors: new Map([
       [4, { name: "Example Instructor", userId: null }],
@@ -112,6 +116,7 @@ describe("GEMS import mapping", () => {
     expect(mapped.create).toEqual({ gems_id: 50, event_code: "2031-004" });
     expect(mapped.fields).toMatchObject({
       status_code: "scheduled", course_id: "course-1", course_product_code: "EX-101", customer_id: "customer-1",
+      gems_course_product_id: 7, gems_course_name: "Example Course",
       customer_division_id: null, division_id: "division-2", training_location_id: "location-30",
       training_contact_id: "contact-8", start_date: "2031-03-03", end_date: "2031-03-05", start_time: "08:30:00",
       end_time: "16:00:00", time_zone: "ET", length_days: 3, expected_students: null, instructor_user_id: null,
@@ -123,6 +128,28 @@ describe("GEMS import mapping", () => {
     expect(fieldsOf(mapEvent({ ...event, instructorId: 5 }, context())).fields.instructor_user_id).toBe("user-5");
     expect(mapped.fields.shipping_contact_id).toBeNull();
     expect(fieldsOf(mapEvent({ ...event, shippingPocId: 9 }, context())).fields.shipping_contact_id).toBe("contact-9");
+  });
+
+  it("keeps GEMS's own id and name for a course that has no product code", () => {
+    // Most GEMS course products have no code, so the code alone would show nothing.
+    expect(fieldsOf(mapEvent({ ...event, courseProductId: 9 }, context())).fields).toMatchObject({
+      course_id: null, course_product_code: null, gems_course_product_id: 9, gems_course_name: "Course Without A Code",
+    });
+    expect(fieldsOf(mapEvent({ ...event, courseProductId: 0 }, context())).fields).toMatchObject({
+      course_id: null, course_product_code: null, gems_course_product_id: null, gems_course_name: null,
+    });
+    // A product GEMS's list does not have: its id is kept, so it can still be matched.
+    expect(fieldsOf(mapEvent({ ...event, courseProductId: 12 }, context())).fields).toMatchObject({
+      course_id: null, gems_course_product_id: 12, gems_course_name: null,
+    });
+  });
+
+  it("links the course an administrator matched, ahead of the product code", () => {
+    const matched = context({ courseIdByProductId: new Map([[7, "course-chosen"], [9, "course-for-9"]]) });
+    expect(fieldsOf(mapEvent(event, matched)).fields).toMatchObject({ course_id: "course-chosen", course_product_code: "EX-101" });
+    expect(fieldsOf(mapEvent({ ...event, courseProductId: 9 }, matched)).fields.course_id).toBe("course-for-9");
+    // No match for this one: the product code still decides.
+    expect(fieldsOf(mapEvent(event, context({ courseIdByProductId: new Map([[9, "course-for-9"]]) }))).fields.course_id).toBe("course-1");
   });
 
   it("notes links the LMS cannot follow and imports them empty", () => {
@@ -408,6 +435,7 @@ describe("importGems", () => {
       training_location_id: lmsRow(db, "gems_locations", 30).id,
       training_contact_id: lmsRow(db, "gems_contacts", 8).id,
       instructor_user_id: null, gems_instructor_id: 4, gems_instructor_name: "Example Instructor",
+      gems_course_product_id: 7, gems_course_name: "Example Course",
     });
     expect(lmsRow(db, "gems_contacts", 8)).toMatchObject({ customer_id: customer.id, gems_source: "CourseLocationPoc" });
     expect(customer).toMatchObject({ email: "office@example.test", country: null });
@@ -480,6 +508,56 @@ describe("importGems", () => {
 
     customer.city = "Changed In GEMS";
     expect((await run(db)).stats.customer).toMatchObject({ kept_lms: 0, unchanged: 1 });
+  });
+
+  it("applies a match made by hand to events already imported, and undoes it when the match is removed", async () => {
+    const db = seed();
+    await run(db);
+    const event = lmsRow(db, "gems_training_events", 50);
+    expect(event).toMatchObject({ course_id: "course-1", instructor_user_id: null });
+
+    // An administrator says GEMS course 7 is course-2 and GEMS instructor 4 is user-9.
+    db.tables.gems_course_matches = [{ gems_course_product_id: 7, course_id: "course-2" }];
+    db.tables.gems_instructor_matches = [{ gems_instructor_id: 4, user_id: "user-9" }];
+    const matched = await run(db);
+    expect(matched.stats.event).toMatchObject({ updated: 1, kept_lms: 0 });
+    expect(event).toMatchObject({ course_id: "course-2", instructor_user_id: "user-9", gems_instructor_name: "Example Instructor" });
+    // The other event's instructor has no match and is still linked by email.
+    expect(lmsRow(db, "gems_training_events", 51).instructor_user_id).toBe("user-5");
+    expect((await run(db)).stats.event).toMatchObject({ updated: 0, unchanged: 2 });
+
+    db.tables.gems_course_matches = [];
+    db.tables.gems_instructor_matches = [];
+    expect((await run(db)).stats.event).toMatchObject({ updated: 1 });
+    expect(event).toMatchObject({ course_id: "course-1", instructor_user_id: null });
+  });
+
+  it("keeps a course chosen on the event itself when a match is made later", async () => {
+    const db = seed();
+    await run(db);
+    const event = lmsRow(db, "gems_training_events", 50);
+    event.course_id = "course-picked-on-the-event";
+
+    db.tables.gems_course_matches = [{ gems_course_product_id: 7, course_id: "course-2" }];
+    const result = await run(db);
+    expect(result.stats.event).toMatchObject({ kept_lms: 1 });
+    expect(result.issues).toContain("Event 2031-004: changed in both GEMS and the LMS, LMS kept: course_id");
+    expect(event.course_id).toBe("course-picked-on-the-event");
+  });
+
+  it("fills GEMS's course id and name on events imported before the import kept them", async () => {
+    const db = seed();
+    await run(db);
+    const event = lmsRow(db, "gems_training_events", 50);
+    // As the event stood before this change.
+    event.gems_course_product_id = null;
+    event.gems_course_name = null;
+    const snapshot = db.tables.gems_import_snapshots.find((r) => r.target === "event" && r.record_id === event.id)!;
+    delete (snapshot.snapshot as Row).gems_course_product_id;
+    delete (snapshot.snapshot as Row).gems_course_name;
+
+    expect((await run(db)).stats.event).toMatchObject({ updated: 1, kept_lms: 0 });
+    expect(event).toMatchObject({ gems_course_product_id: 7, gems_course_name: "Example Course" });
   });
 
   it("fills a field added to the import later on records imported before it", async () => {

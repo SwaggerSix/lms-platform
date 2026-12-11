@@ -3,6 +3,7 @@
 // returned only to callers holding gems.finance.view.
 export const EVENT_COLUMNS = [
   "id", "gems_id", "event_code", "status_code", "event_type", "course_id", "course_product_code",
+  "gems_course_product_id", "gems_course_name",
   "customer_id", "customer_division_id", "division_id", "training_location_id", "training_contact_id",
   "shipping_location_id", "shipping_contact_id", "start_date", "end_date", "start_time", "end_time",
   "time_zone", "length_days", "expected_students", "instructor_user_id", "gems_instructor_id",

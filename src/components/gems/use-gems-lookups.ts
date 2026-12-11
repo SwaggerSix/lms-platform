@@ -13,7 +13,7 @@ export type LookupName = "reference" | "customers" | "locations" | "contacts" | 
 
 export interface Status { code: string; label: string; is_active: boolean }
 export interface Division { id: string; name: string; is_active: boolean }
-export interface Course { id: string; title: string; gems_course_code: string | null }
+export interface Course { id: string; title: string; status: string; slug: string; gems_course_code: string | null }
 export interface Customer { id: string; name: string; is_active: boolean }
 export interface Location { id: string; name: string; location_type: string; customer_id: string | null; city: string | null; is_active: boolean }
 export interface Contact { id: string; first_name: string | null; last_name: string | null; email: string | null; contact_type: string; customer_id: string | null; is_active: boolean }

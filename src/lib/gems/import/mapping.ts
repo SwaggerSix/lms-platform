@@ -26,11 +26,13 @@ export interface MapContext {
   idOf(target: TargetKey, gemsId: number | null): string | null;
   /** Event status code by GEMS's status text, lower-cased. */
   statusByGemsLabel: ReadonlyMap<string, string>;
-  /** GEMS course product id → its product code. */
-  productCodeById: ReadonlyMap<number, string>;
-  /** LMS course id by GEMS product code, lower-cased. */
+  /** GEMS course product id → its product code and its name (GEMS's "description"). */
+  products: ReadonlyMap<number, { code: string | null; name: string | null }>;
+  /** LMS course id by GEMS course product id: matches an administrator made, which win. */
+  courseIdByProductId: ReadonlyMap<number, string>;
+  /** LMS course id by GEMS product code, lower-cased: what the import can tell by itself. */
   courseIdByProductCode: ReadonlyMap<string, string>;
-  /** GEMS instructor id → their name in GEMS and their LMS user, if any. */
+  /** GEMS instructor id → their name in GEMS and their LMS user, if any (a match made by hand first). */
   instructors: ReadonlyMap<number, { name: string | null; userId: string | null }>;
   /** GEMS program manager id → LMS user id. */
   programManagerUserIds: ReadonlyMap<number, string>;
@@ -241,7 +243,9 @@ export function mapEvent(row: unknown, ctx: MapContext): Mapped {
   };
 
   const productId = id(row, "courseProductId");
-  const productCode = productId === null ? null : ctx.productCodeById.get(productId) ?? null;
+  const product = productId === null ? undefined : ctx.products.get(productId);
+  const productCode = product?.code ?? null;
+  const matchedCourseId = productId === null ? undefined : ctx.courseIdByProductId.get(productId);
   const instructorGemsId = id(row, "instructorId");
   const instructor = instructorGemsId === null ? undefined : ctx.instructors.get(instructorGemsId);
   const length = getField(row, "length");
@@ -252,8 +256,13 @@ export function mapEvent(row: unknown, ctx: MapContext): Mapped {
     create: { gems_id: gemsId, event_code: eventCode },
     fields: {
       status_code: statusCode,
-      course_id: productCode === null ? null : ctx.courseIdByProductCode.get(productCode.toLowerCase()) ?? null,
+      course_id:
+        matchedCourseId ?? (productCode === null ? null : ctx.courseIdByProductCode.get(productCode.toLowerCase()) ?? null),
       course_product_code: productCode,
+      // GEMS's own id and name for the course: most products have no code,
+      // so these are what the event shows, and what a match is made on.
+      gems_course_product_id: productId,
+      gems_course_name: product?.name ?? null,
       customer_id: link("customer", "customerId", "customer"),
       customer_division_id: link("customer_division", "custDivisionId", "customer division"),
       division_id: link("division", "divisionId", "division"),

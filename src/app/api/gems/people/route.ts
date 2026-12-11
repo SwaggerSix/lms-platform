@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { authorizeGems } from "@/lib/gems/authorize-gems";
 import { dbErrorResponse, jsonError, likePattern } from "@/lib/gems/http";
+import { GEMS_STAFF_ROLES } from "@/lib/gems/staff";
 
 // GET /api/gems/people?q=<text>
 // Active staff (not learners) for the event screens' instructor and manager
@@ -12,8 +13,6 @@ import { dbErrorResponse, jsonError, likePattern } from "@/lib/gems/http";
 // may be a manager or instructor.
 export const dynamic = "force-dynamic";
 
-const STAFF_ROLES = ["instructor", "manager", "admin", "super_admin"];
-
 export async function GET(request: NextRequest) {
   const auth = await authorizeGems("gems.schedule", "gems.finance.view", "gems.admin");
   if (!auth.authorized) return jsonError(auth.error, auth.status);
@@ -22,7 +21,7 @@ export async function GET(request: NextRequest) {
     .from("users")
     .select("id, first_name, last_name, email, role")
     .eq("status", "active")
-    .in("role", STAFF_ROLES)
+    .in("role", GEMS_STAFF_ROLES)
     .order("last_name", { ascending: true })
     .limit(500);
 

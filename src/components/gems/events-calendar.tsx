@@ -26,6 +26,7 @@ interface CalendarEvent {
   event_type: string;
   course_id: string | null;
   course_product_code: string | null;
+  gems_course_name: string | null;
   start_date: string;
   end_date: string;
   instructor_user_id: string | null;
@@ -107,6 +108,7 @@ export default function EventsCalendar({ initialMonth }: { initialMonth: string 
 
   const what = (e: CalendarEvent) =>
     (e.course_id && courseTitles.get(e.course_id)) ||
+    e.gems_course_name ||
     e.course_product_code ||
     EVENT_TYPE_OPTIONS.find((t) => t.value === e.event_type)?.label ||
     "";

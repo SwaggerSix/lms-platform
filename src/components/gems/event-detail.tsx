@@ -335,6 +335,11 @@ export default function EventDetail({ eventId, canEdit }: { eventId: string; can
             />
             {pick("course_id", "Course", lookups.courses.map((c) => ({ label: courseLabel(c), value: c.id })), chooseCourse)}
             {field("course_product_code", "GEMS product code")}
+            {typeof item.gems_course_name === "string" && form.course_id === "" && (
+              <p className="text-sm text-gray-600 sm:col-span-2 lg:col-span-3">
+                Course in GEMS: {item.gems_course_name}. No LMS course is linked to it, so the Course field is empty.
+              </p>
+            )}
             {pick("customer_id", "Customer", optionsFor(lookups.customers, (c) => c.name, value("customer_id")))}
             {pick("division_id", "Division", optionsFor(lookups.divisions, (d) => d.name, value("division_id")))}
             {field("expected_students", "Expected students", "number")}
