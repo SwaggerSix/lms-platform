@@ -13,6 +13,7 @@ const RECORD_TABS = [
   { label: "Contacts", href: "/gems/contacts" },
 ];
 const ADMIN_TABS = [
+  { label: "Matching", href: "/gems/matching" },
   { label: "Import", href: "/gems/import" },
   { label: "Access", href: "/gems/access" },
 ];

@@ -202,9 +202,24 @@ async function loadLookups(
   integrationId: string,
   note: (issue: string) => void
 ): Promise<Omit<MapContext, "idOf">> {
-  const [statuses, courses, products, instructors, managers, locations] = await Promise.all([
+  const [statuses, courses, courseMatches, instructorMatches, products, instructors, managers, locations] = await Promise.all([
     service.from("gems_event_statuses").select("code, gems_label"),
     service.from("courses").select("id, metadata").not("metadata->>gems_course_code", "is", null).limit(PAGE),
+    // Matches an administrator made on the Matching screen.
+    readAll<{ gems_course_product_id: number; course_id: string }>("course matches", (from, to) =>
+      service
+        .from("gems_course_matches")
+        .select("gems_course_product_id, course_id")
+        .order("gems_course_product_id", { ascending: true })
+        .range(from, to)
+    ),
+    readAll<{ gems_instructor_id: number; user_id: string }>("instructor matches", (from, to) =>
+      service
+        .from("gems_instructor_matches")
+        .select("gems_instructor_id, user_id")
+        .order("gems_instructor_id", { ascending: true })
+        .range(from, to)
+    ),
     loadMirror(service, integrationId, "CourseProduct"),
     loadMirror(service, integrationId, "Instructor"),
     loadMirror(service, integrationId, "ProgramManager"),
@@ -217,10 +232,11 @@ async function loadLookups(
     service,
     [...instructors, ...managers].map((r) => emailOf(r.payload)).filter((e): e is string => e !== null)
   );
-  // The partner portal's mapping first, the GEMS email as a fallback: the
-  // same order the ILT session sync uses.
+  // A match made by hand first; then the partner portal's mapping, and the
+  // GEMS email as a fallback: the order the ILT session sync uses.
   const portalUsers = await loadPortalInstructorMap(service, note);
 
+  const matchedUsers = new Map(instructorMatches.map((m) => [m.gems_instructor_id, m.user_id]));
   const positiveInt = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
   const text = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
   const userFor = (payload: unknown) => {
@@ -234,24 +250,30 @@ async function loadLookups(
         .filter((s) => typeof s.gems_label === "string")
         .map((s) => [String(s.gems_label).toLowerCase(), s.code as string])
     ),
-    productCodeById: new Map(
-      products.flatMap((p) => {
-        const code = text(getField(p.payload, "productCode"));
-        return code === null ? [] : [[p.gemsId, code] as const];
-      })
+    products: new Map(
+      products.map((p) => [
+        p.gemsId,
+        { code: text(getField(p.payload, "productCode")), name: text(getField(p.payload, "productDescription")) },
+      ])
     ),
+    courseIdByProductId: new Map(courseMatches.map((m) => [m.gems_course_product_id, m.course_id])),
     courseIdByProductCode: new Map(
       (courses.data ?? []).flatMap((c) => {
         const code = text((c.metadata as Record<string, unknown> | null)?.gems_course_code);
         return code === null ? [] : [[code.toLowerCase(), c.id as string] as const];
       })
     ),
-    instructors: new Map(
-      instructors.map((i) => [
-        i.gemsId,
-        { name: nameOf(i.payload), userId: portalUsers.get(i.gemsId) ?? userFor(i.payload) },
-      ])
-    ),
+    instructors: new Map([
+      // A match for an instructor GEMS's list no longer has still applies.
+      ...instructorMatches.map((m) => [m.gems_instructor_id, { name: null, userId: m.user_id }] as const),
+      ...instructors.map(
+        (i) =>
+          [
+            i.gemsId,
+            { name: nameOf(i.payload), userId: matchedUsers.get(i.gemsId) ?? portalUsers.get(i.gemsId) ?? userFor(i.payload) },
+          ] as const
+      ),
+    ]),
     programManagerUserIds: new Map(
       managers.flatMap((m) => {
         const userId = userFor(m.payload);

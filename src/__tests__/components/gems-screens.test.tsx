@@ -15,6 +15,7 @@ import EventDetail from "@/components/gems/event-detail";
 import AccessAdmin from "@/components/gems/access-admin";
 import ImportAdmin from "@/components/gems/import-admin";
 import EventsCalendar from "@/components/gems/events-calendar";
+import MatchingAdmin from "@/components/gems/matching-admin";
 
 // The GEMS screens against a stand-in API: what they show, what they hide
 // from someone who may only read, and exactly what they send. All data is
@@ -29,7 +30,7 @@ const REFERENCE = {
     { code: "scheduled", label: "Scheduled", is_active: true },
   ],
   divisions: [],
-  courses: [{ id: "course-1", title: "Sample Course", gems_course_code: "SC-101" }],
+  courses: [{ id: "course-1", title: "Sample Course", status: "published", slug: "sample-course", gems_course_code: "SC-101" }],
 };
 const EVENT_ITEM = {
   id: EVENT, event_code: "2027-014", status_code: "tentative", event_type: "course",
@@ -380,6 +381,161 @@ describe("calendar", () => {
     expect(await screen.findByText("Could not load the calendar")).toBeInTheDocument();
     expect(screen.getByText("The database is unavailable")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+});
+
+describe("matching screen", () => {
+  const lmsCourse = (id: string, title: string, status = "published") => ({ id, title, status, slug: `slug-${id}`, gems_course_code: null });
+  const COURSES = [
+    ...REFERENCE.courses,
+    lmsCourse("course-2", "Example Leadership"),
+    lmsCourse("course-3", "Example Leadership", "archived"),
+    lmsCourse("course-4", "Advanced Example Writing"),
+  ];
+  const usage = (gems_id: number, name: string, over: Record<string, unknown> = {}) => ({
+    gems_id, code: null, name, events: 6, linked_events: 0, match_id: null, ...over,
+  });
+  const MATCHES = {
+    courses: [
+      usage(7, "Sample Course", { code: "SC-101", events: 12, linked_events: 12 }),
+      usage(9, "Example Leadership"),
+      usage(11, "Writing For Examples", { events: 4, linked_events: 1 }),
+      usage(12, "Already Chosen", { match_id: "course-4" }),
+    ],
+    instructors: [usage(4, "Example Instructor", { events: 5 })],
+  };
+  const answers = { "/api/gems/reference": { ...REFERENCE, courses: COURSES }, "/api/gems/matches": MATCHES };
+  const rowOf = (text: string) => screen.getByText(text).closest("tr")!;
+
+  it("lists what still needs matching, and everything when asked", async () => {
+    api(answers);
+    const user = userEvent.setup();
+    render(<MatchingAdmin />);
+
+    expect(await screen.findByText("Example Leadership")).toBeInTheDocument();
+    expect(screen.getByText("Still to match: 2 of 4. Matched or linked: 2.")).toBeInTheDocument();
+    expect(within(rowOf("Example Leadership")).getByText("Not matched")).toBeInTheDocument();
+    expect(within(rowOf("Writing For Examples")).getByText("Partly linked")).toBeInTheDocument();
+    expect(rowOf("Writing For Examples")).toHaveTextContent("4, 1 linked");
+    // Fully linked by the import, or matched by hand: nothing to do, so not listed.
+    expect(screen.queryByText("Sample Course (SC-101)")).not.toBeInTheDocument();
+    expect(screen.queryByText("Already Chosen")).not.toBeInTheDocument();
+    expect(within(rowOf("Example Instructor")).getByText("Not matched")).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("Show"), "all");
+    const linked = rowOf("Sample Course (SC-101)");
+    expect(within(linked).getByText("Linked by the import")).toBeInTheDocument();
+    // Its title is an LMS course's too, but there is nothing left to link.
+    expect(within(linked).queryByRole("button", { name: /suggested/i })).not.toBeInTheDocument();
+    const chosen = rowOf("Already Chosen");
+    expect(within(chosen).getByText("Matched by hand")).toBeInTheDocument();
+    expect(chosen).toHaveTextContent("Advanced Example Writing");
+    expect(chosen).toHaveTextContent("The next import applies this to its events.");
+    expect(within(chosen).getByRole("button", { name: "Change the match for Already Chosen" })).toBeInTheDocument();
+  });
+
+  it("offers the LMS course with the same title, and saves it only when asked", async () => {
+    const sent = api(answers);
+    const user = userEvent.setup();
+    render(<MatchingAdmin />);
+    await screen.findByText("Example Leadership");
+
+    // Two LMS courses share the title; the published one is the suggestion.
+    expect(rowOf("Example Leadership")).toHaveTextContent("Same title in the LMS: Example Leadership");
+    expect(within(rowOf("Writing For Examples")).queryByRole("button", { name: /suggested/i })).not.toBeInTheDocument();
+    expect(sent).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Use the suggested course for Example Leadership" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ method: "PUT", url: "/api/gems/matches", body: { kind: "course", gems_id: 9, target_id: "course-2" } });
+  });
+
+  it("matches a course picked from the list, narrowed by typing", async () => {
+    const sent = api(answers);
+    const user = userEvent.setup();
+    render(<MatchingAdmin />);
+    await user.click(await screen.findByRole("button", { name: "Match Writing For Examples" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("4 events use this GEMS course.");
+    const save = within(dialog).getByRole("button", { name: "Save match" });
+    expect(save).toBeDisabled();
+    const offered = () => within(within(dialog).getByLabelText("LMS course")).getAllByRole("option").map((o) => o.textContent);
+    expect(offered()).toEqual([
+      "Choose a course", "Advanced Example Writing", "Example Leadership", "Sample Course (SC-101)", "Example Leadership [archived]",
+    ]);
+
+    await user.type(within(dialog).getByLabelText("Find a course"), "writ");
+    expect(offered()).toEqual(["Choose a course", "Advanced Example Writing"]);
+    expect(dialog).toHaveTextContent("1 of 4 shown");
+    await user.selectOptions(within(dialog).getByLabelText("LMS course"), "course-4");
+    await user.click(save);
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ method: "PUT", url: "/api/gems/matches", body: { kind: "course", gems_id: 11, target_id: "course-4" } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // The list is read again after a save.
+    expect(vi.mocked(fetch).mock.calls.filter((c) => c[0] === "/api/gems/matches" && (c[1]?.method ?? "GET") === "GET")).toHaveLength(2);
+  });
+
+  it("removes a match, and matches an instructor to a member of staff", async () => {
+    const sent = api(answers);
+    const user = userEvent.setup();
+    render(<MatchingAdmin />);
+    await screen.findByText("Example Leadership");
+    await user.selectOptions(screen.getByLabelText("Show"), "all");
+
+    await user.click(screen.getByRole("button", { name: "Change the match for Already Chosen" }));
+    // Opens on the present match, which cannot be saved again unchanged.
+    expect(within(screen.getByRole("dialog")).getByLabelText("LMS course")).toHaveValue("course-4");
+    expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Save match" })).toBeDisabled();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove match" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ kind: "course", gems_id: 12, target_id: null });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "Match Example Instructor" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: "Remove match" })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Only active LMS staff are listed.");
+    await user.selectOptions(within(dialog).getByLabelText("LMS user"), "u-1");
+    await user.click(within(dialog).getByRole("button", { name: "Save match" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1].body).toEqual({ kind: "instructor", gems_id: 4, target_id: "u-1" });
+  });
+
+  it("says so when there is nothing to match yet, and when the list cannot be read", async () => {
+    api({ ...answers, "/api/gems/matches": { courses: [], instructors: [] } });
+    const first = render(<MatchingAdmin />);
+    expect(await screen.findByText(/No imported event has a GEMS course yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    first.unmount();
+
+    api({ "/api/gems/matches": undefined });
+    vi.mocked(fetch).mockImplementationOnce((async () => ({ ok: false, status: 500, json: async () => ({ error: "Internal server error" }) })) as never);
+    render(<MatchingAdmin />);
+    expect(await screen.findByText("Could not load the matches")).toBeInTheDocument();
+  });
+});
+
+describe("events with no LMS course", () => {
+  const UNLINKED = { ...EVENT_ITEM, course_id: null, course_product_code: null, gems_course_name: "Course Known Only To GEMS" };
+
+  it("show what GEMS calls the course, in the list, on the calendar and on the event", async () => {
+    api({
+      "/api/gems/events": { items: [{ ...UNLINKED, customer: null }], total: 1 },
+      [`/api/gems/events/${EVENT}`]: { item: UNLINKED, status_history: [], ilt_session_ids: [] },
+    });
+    const list = render(<EventsList canEdit={false} />);
+    expect(await screen.findByText("Course Known Only To GEMS")).toBeInTheDocument();
+    list.unmount();
+
+    const calendar = render(<EventsCalendar initialMonth="2027-03" />);
+    expect((await screen.findAllByRole("link", { name: /^2027-014, Course Known Only To GEMS,/ })).length).toBe(2);
+    calendar.unmount();
+
+    render(<EventDetail eventId={EVENT} canEdit />);
+    expect(await screen.findByText(/Course in GEMS: Course Known Only To GEMS\. No LMS course is linked to it/)).toBeInTheDocument();
   });
 });
 

@@ -27,6 +27,8 @@ interface EventRow {
   event_type: string;
   course_id: string | null;
   course_product_code: string | null;
+  /** What GEMS calls the course; shown when no LMS course is linked. */
+  gems_course_name: string | null;
   start_date: string;
   end_date: string;
   expected_students: number | null;
@@ -222,6 +224,7 @@ export default function EventsList({ canEdit }: { canEdit: boolean }) {
                   <TableCell className="whitespace-nowrap">{formatDateRange(row.start_date, row.end_date)}</TableCell>
                   <TableCell>
                     {(row.course_id && courseTitles.get(row.course_id)) ||
+                      row.gems_course_name ||
                       row.course_product_code ||
                       EVENT_TYPE_OPTIONS.find((t) => t.value === row.event_type)?.label}
                   </TableCell>
