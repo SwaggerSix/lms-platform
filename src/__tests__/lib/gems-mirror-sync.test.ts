@@ -169,6 +169,7 @@ describe("mirrorGems", () => {
       gemsFetch({
         "/api/Customer/": { $values: [{ customerId: 1, customerName: "Example Agency A" }, { customerId: 2 }] },
         "search:2027": [{ eventId: 3, eventCode: "TEST-0003", startDate: "2027-02-01T00:00:00", customer: { customerId: 1 } }],
+        "/api/TrainingEvent/3": { eventId: 3, eventCode: "TEST-0003", startDate: "2027-02-01T00:00:00", customer: { customerId: 1 } },
         "/api/TrainingEvent/1": { eventId: 1, eventCode: "TEST-0001", startDate: "2026-03-01T00:00:00" },
         // /api/TrainingEvent/2 answers 404: never existed here, so nothing is marked missing.
       })
@@ -194,8 +195,10 @@ describe("mirrorGems", () => {
     expect(finish.args[0]).toMatchObject({ status: "completed", sweep_cursor: 2 });
   });
 
-  it("does not count an upcoming event as changed because GEMS's search restamped its createDate", async () => {
-    const event = { eventId: 3, eventCode: "TEST-0003", startDate: "2027-02-01T00:00:00" };
+  it("stores an upcoming event as read by id, with the course and instructor GEMS's search leaves blank", async () => {
+    // The search sends the ids blank and stamps createDate with the time of the read.
+    const searched = { eventId: 3, eventCode: "TEST-0003", startDate: "2027-02-01T00:00:00", courseProductId: null, instructorId: null, trainingPocId: null };
+    const event = { ...searched, courseProductId: 7, instructorId: 4, trainingPocId: 12, createDate: "2026-11-01T09:00:00" };
     const past = { eventId: 1, eventCode: "TEST-0001", startDate: "2026-03-01T00:00:00", createDate: "2024-05-06T07:08:09" };
     // What the first run stored for the two events, as the second run finds it.
     let stored: Array<Record<string, unknown>> = [];
@@ -206,7 +209,10 @@ describe("mirrorGems", () => {
     const runAt = async (readTime: string) => {
       const fake = fakeService(responder);
       vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
-      vi.stubGlobal("fetch", gemsFetch({ "search:2027": [{ ...event, createDate: readTime }], "/api/TrainingEvent/1": past }));
+      vi.stubGlobal(
+        "fetch",
+        gemsFetch({ "search:2027": [{ ...searched, createDate: readTime }], "/api/TrainingEvent/3": event, "/api/TrainingEvent/1": past })
+      );
       const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
       const written = fake.rpcs
         .flatMap((r) => r.args.p_records as Array<Record<string, unknown>>)
@@ -217,7 +223,8 @@ describe("mirrorGems", () => {
     const first = await runAt("2026-12-10T12:00:01");
     expect(first.result.stats.TrainingEvent).toMatchObject({ fetched: 2, created: 2 });
     const byId = (id: string) => first.written.find((r) => r.gems_id === id)!;
-    // The read time is not mirrored; a real creation date, read by id, is.
+    // Each event is stored as its read by id returned it: the upcoming one
+    // with its course, instructor and contact, and its real creation date.
     expect(byId("3").payload).toEqual(event);
     expect(byId("1").payload).toEqual(past);
 
@@ -225,8 +232,77 @@ describe("mirrorGems", () => {
       id: `rec-${r.gems_id}`, gems_id: r.gems_id, payload_hash: r.payload_hash, missing_since: null, event_date: r.event_date,
     }));
     const second = await runAt("2026-12-10T13:00:01");
+    // An hour later the search has restamped createDate; nothing counts as changed.
     expect(second.result.stats.TrainingEvent).toMatchObject({ fetched: 2, created: 0, changed: 0, unchanged: 2 });
     expect(second.written).toEqual([]);
+  });
+
+  describe("an upcoming event that cannot be read by id", () => {
+    const searched = { eventId: 3, eventCode: "TEST-0003", startDate: "2027-02-01T00:00:00", courseProductId: null };
+    const eventRecords = (stored: unknown[]) => (call: Call) =>
+      call.table === "gems_mirror_records" && call.op === "select" && call.filters.some(([f, a]) => f === "eq" && a[1] === "TrainingEvent")
+        ? { data: stored, error: null }
+        : standardResponder()(call);
+    /** GEMS with event 3 in the search and its read by id failing with `status`. */
+    const run = async (stored: unknown[], status: number) => {
+      const fake = fakeService(eventRecords(stored));
+      vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+      const base = gemsFetch({ "search:2027": [{ ...searched, createDate: "2026-12-10T12:00:01" }] });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) =>
+          new URL(url).pathname === "/api/TrainingEvent/3" ? new Response("", { status, statusText: "Failed" }) : base(url, init)
+        )
+      );
+      const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+      const written = fake.rpcs
+        .flatMap((r) => r.args.p_records as Array<Record<string, unknown>>)
+        .filter((r) => r.entity === "TrainingEvent");
+      return { result, written, fake };
+    };
+
+    it("is stored from the search when the mirror has never held it, and the failure is reported", async () => {
+      const { result, written } = await run([], 500);
+      expect(result.status).toBe("partial");
+      expect(result.errors).toEqual([expect.stringContaining("Event 3")]);
+      expect(result.stats.TrainingEvent).toMatchObject({ fetched: 1, created: 1 });
+      // Without the search's read time, so the next read does not differ by it alone.
+      expect(written.map((r) => r.payload)).toEqual([searched]);
+    });
+
+    it.each([500, 404])("is left as the mirror holds it, and not marked missing, when the read answers %i", async (status) => {
+      const held = [{ id: "rec-3", gems_id: "3", payload_hash: "hash-of-the-full-event", missing_since: null, event_date: "2027-02-01" }];
+      const { result, written, fake } = await run(held, status);
+      expect(result.errors).toEqual([expect.stringContaining("Event 3")]);
+      // Not overwritten with the search's blank course, and not counted as read.
+      expect(written).toEqual([]);
+      expect(result.stats.TrainingEvent).toMatchObject({ fetched: 0, changed: 0, missing: 0 });
+      expect(fake.calls.filter((c) => c.table === "gems_mirror_records" && c.op === "update")).toEqual([]);
+    });
+  });
+
+  it("reads every upcoming event by id without spending the budget for past events", async () => {
+    const fake = fakeService(
+      standardResponder({ ...enabledIntegration, config: { ...enabledIntegration.config, mirror_event_reads_per_run: 1 } })
+    );
+    vi.mocked(createServiceClient).mockReturnValue(fake.client as never);
+    const event = (id: number) => ({ eventId: id, eventCode: `TEST-000${id}`, startDate: "2027-02-01T00:00:00" });
+    const fetchMock = gemsFetch({
+      "search:2027": [event(3), event(4)],
+      "/api/TrainingEvent/3": event(3),
+      "/api/TrainingEvent/4": event(4),
+      "/api/TrainingEvent/1": { ...event(1), startDate: "2024-02-01T00:00:00" },
+      "/api/TrainingEvent/2": { ...event(2), startDate: "2024-03-01T00:00:00" },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await mirrorGems(INTEGRATION, { now: new Date("2026-12-10T12:00:00Z") });
+
+    const readById = fetchMock.mock.calls.map((c) => new URL(c[0]).pathname).filter((path) => path.startsWith("/api/TrainingEvent/"));
+    // Both upcoming events first, then the one past event the budget allows.
+    expect(readById).toEqual(["/api/TrainingEvent/3", "/api/TrainingEvent/4", "/api/TrainingEvent/1"]);
+    expect(result.status).toBe("completed");
+    expect(result.stats.TrainingEvent).toMatchObject({ fetched: 3, created: 3 });
   });
 
   it("reports a failing endpoint on a partial run and carries on", async () => {

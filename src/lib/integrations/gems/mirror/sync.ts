@@ -22,10 +22,11 @@ import {
 // ─────────────────────────────────────────────────────────────────
 // GEMS mirror: a read-only copy of GEMS in the LMS (Phase 1).
 //
-// Each run reads GEMS's reference lists in full, the upcoming events from
-// GEMS's search, and a budget of past events one by one, then stores what
-// changed in gems_mirror_records (latest copy) and gems_mirror_versions
-// (every version). GEMS is only read, never written.
+// Each run reads GEMS's reference lists in full, asks GEMS's search which
+// events are upcoming, and reads those events and a budget of past events
+// one by one, then stores what changed in gems_mirror_records (latest
+// copy) and gems_mirror_versions (every version). GEMS is only read,
+// never written.
 //
 // Off unless the GEMS integration's config has mirror_enabled: true.
 // ─────────────────────────────────────────────────────────────────
@@ -198,9 +199,15 @@ export async function mirrorGems(
 }
 
 /**
- * Upcoming events from GEMS's search, plus past events read by id (recent
- * ones every run, older ones a slice per run). Returns the sweep cursor to
- * store on the run.
+ * Every upcoming event GEMS's search lists, and past events (recent ones
+ * every run, older ones a slice per run), each read by id. Returns the
+ * sweep cursor to store on the run.
+ *
+ * The search is used only to learn which events are upcoming. It returns
+ * an event with its course, instructor, training contact and customer
+ * division ids blank (it sends those as nested records), so an event
+ * stored from the search had no course or instructor in the LMS until
+ * after it was held. The same event read by id carries them.
  */
 async function mirrorEvents(
   client: GemsClient,
@@ -216,11 +223,13 @@ async function mirrorEvents(
 ): Promise<number | null> {
   const { now, deadline, prevCursor, budget, stats, addError } = args;
   const rows = new Map<string, unknown>();
+  /** The search's own copy of each upcoming event: see the fallback below. */
+  const searched = new Map<string, unknown>();
   let withoutId = 0;
-  const keep = (row: unknown) => {
+  const keep = (row: unknown, into = rows) => {
     const id = readId(row, GEMS_EVENT_ID_FIELD);
     if (id === null) withoutId++;
-    else rows.set(id, row);
+    else into.set(id, row);
   };
 
   // GEMS's search lists upcoming events only, one year per call as the
@@ -237,12 +246,12 @@ async function mirrorEvents(
       }
       // The search stamps some fields with the time of the read; mirroring
       // them would record every upcoming event as changed on every run.
-      for (const event of events) keep(withoutFields(event, GEMS_EVENT_SEARCH_READ_TIME_FIELDS));
+      for (const event of events) keep(withoutFields(event, GEMS_EVENT_SEARCH_READ_TIME_FIELDS), searched);
     } catch (err) {
       addError(`Event search ${y}: ${message(err)}`);
     }
   }
-  const upcomingIds = new Set(rows.keys());
+  const upcomingIds = new Set(searched.keys());
 
   const existing = await loadExisting(ctx.service, ctx.integrationId, GEMS_EVENT_ENTITY);
   const recentSince = new Date(now.getTime() - RECENT_DAYS * 86_400_000).toISOString().slice(0, 10);
@@ -251,15 +260,19 @@ async function mirrorEvents(
   const gone: string[] = [];
   let cursor = prevCursor;
   const sweepSet = new Set(reads.sweep);
-  for (const id of [...reads.recent, ...reads.sweep]) {
+  // Upcoming events first: they are what schedulers look at, and they are
+  // not counted against the budget for past events.
+  for (const id of [...upcomingIds, ...reads.recent, ...reads.sweep]) {
     if (Date.now() > deadline) {
-      addError("Out of time reading past events; the rest are read next run");
+      addError("Out of time reading events one by one; the rest are read next run");
       break;
     }
     try {
       keep(await client.getTrainingEvent(id));
     } catch (err) {
-      if (err instanceof GemsApiError && err.status === 404) {
+      // The search has just listed an upcoming event, so a 404 for it is a
+      // fault to report, not an event that has gone from GEMS.
+      if (err instanceof GemsApiError && err.status === 404 && !upcomingIds.has(id)) {
         if (existing.has(id)) gone.push(id);
       } else {
         addError(`Event ${id}: ${message(err)}`);
@@ -267,6 +280,14 @@ async function mirrorEvents(
     }
     // Advance only past ids actually tried, so a run cut short resumes there.
     if (sweepSet.has(id)) cursor = Number(id);
+  }
+
+  // An upcoming event that could not be read by id is stored from the
+  // search only when the mirror has never held it, so a new event still
+  // appears. One already held is left as it is: overwriting it with the
+  // search's copy would blank its course and instructor until the next run.
+  for (const [id, row] of searched) {
+    if (!rows.has(id) && !existing.has(id)) rows.set(id, row);
   }
 
   const records: MirrorRecord[] = [...rows.entries()].map(([id, row]) =>
