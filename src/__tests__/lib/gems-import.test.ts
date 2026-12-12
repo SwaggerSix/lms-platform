@@ -235,6 +235,8 @@ type Filter = (row: Record<string, unknown>) => boolean;
 function memoryDb(seed: Record<string, Table>) {
   const tables: Record<string, Table> = seed;
   const writes: Array<{ table: string; op: string }> = [];
+  /** Set linkError to make gems_link_event_sessions fail with that message. */
+  const rules: { linkError: string | null } = { linkError: null };
   let nextId = 1;
   const read = (row: Record<string, unknown>, column: string) => {
     const [base, key] = column.split("->>");
@@ -341,7 +343,28 @@ function memoryDb(seed: Record<string, Table>) {
     return builder;
   };
 
+  // As the database function does: a GEMS-made session with no link yet is
+  // linked to the event with the same GEMS id; a dry run only counts them.
+  const linkEventSessions = (dryRun: boolean) => {
+    if (rules.linkError) return { data: null, error: { message: rules.linkError } };
+    const links = (tables.gems_event_sessions ??= []);
+    const missing = (tables.ilt_sessions ?? []).flatMap((session) => {
+      const event =
+        session.external_source === "gems"
+          ? (tables.gems_training_events ?? []).find((e) => String(e.gems_id) === session.external_id)
+          : undefined;
+      const linked = links.some((l) => l.ilt_session_id === session.id);
+      return event && !linked ? [{ event_id: event.id, ilt_session_id: session.id }] : [];
+    });
+    if (!dryRun && missing.length > 0) {
+      links.push(...missing);
+      writes.push({ table: "gems_event_sessions", op: "link" });
+    }
+    return { data: missing.length, error: null };
+  };
+
   const rpc = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "gems_link_event_sessions") return linkEventSessions(args.p_dry_run === true);
     if (fn !== "gems_set_event_status") throw new Error(`unexpected rpc ${fn}`);
     const row = (tables.gems_training_events ?? []).find((r) => r.id === args.p_event_id)!;
     if (row.locked === true) return { data: null, error: { code: "P0001", message: `Event ${row.event_code} is locked` } };
@@ -351,7 +374,7 @@ function memoryDb(seed: Record<string, Table>) {
     return { data: true, error: null };
   };
 
-  return { client: { from, rpc }, tables, writes };
+  return { client: { from, rpc }, tables, writes, rules };
 }
 
 const INTEGRATION = "11111111-1111-4111-8111-111111111111";
@@ -626,6 +649,67 @@ describe("importGems", () => {
     const result = await run(db);
     expect(result.stats.customer).toMatchObject({ in_gems: 0, gone: 1, updated: 0 });
     expect(lmsRow(db, "gems_customers", 1)).toMatchObject({ name: "Example Agency A", is_active: true });
+  });
+
+  describe("class sessions", () => {
+    // What the ILT sync makes: one session per GEMS event, carrying GEMS's event id.
+    const gemsSession = (id: string, gemsEventId: number) => ({ id, external_source: "gems", external_id: String(gemsEventId) });
+
+    it("links each event to the session made from the same GEMS event, once", async () => {
+      const db = seed();
+      db.tables.ilt_sessions = [
+        gemsSession("session-50", 50),
+        // No such event, and a session made by hand in the LMS: neither is linked.
+        gemsSession("session-99", 99),
+        { id: "session-manual", external_source: null, external_id: "51" },
+      ];
+
+      const first = await run(db);
+      expect(first).toMatchObject({ status: "completed", sessions_linked: 1 });
+      expect(db.tables.gems_event_sessions).toEqual([
+        { event_id: lmsRow(db, "gems_training_events", 50).id, ilt_session_id: "session-50" },
+      ]);
+
+      const again = await run(db);
+      expect(again.sessions_linked).toBe(0);
+      expect(db.writes.filter((w) => w.table !== "gems_import_runs")).toEqual([]);
+    });
+
+    it("on a dry run counts the sessions a run would link and links none", async () => {
+      const db = seed();
+      await run(db);
+      db.tables.ilt_sessions = [gemsSession("session-51", 51)];
+
+      const preview = await run(db, true);
+      expect(preview).toMatchObject({ dry_run: true, sessions_linked: 1 });
+      expect(db.writes).toEqual([]);
+      expect(db.tables.gems_event_sessions).toEqual([]);
+    });
+
+    it("reports a failure to link as an issue on a partial run, keeping what was imported", async () => {
+      const db = seed();
+      db.rules.linkError = "permission denied for table ilt_sessions";
+
+      const result = await run(db);
+      expect(result).toMatchObject({ status: "partial", sessions_linked: 0 });
+      expect(result.issues).toContain("Linking class sessions: permission denied for table ilt_sessions");
+      expect(result.stats.event).toMatchObject({ created: 2 });
+      expect(db.tables.gems_import_runs[0]).toMatchObject({ status: "partial" });
+    });
+
+    it("still links after a run that ran out of time", async () => {
+      const db = seed();
+      await run(db);
+      db.tables.ilt_sessions = [gemsSession("session-50", 50)];
+      // Something new to create, so the run has work it is out of time for.
+      db.tables.gems_mirror_records.push(
+        mirrored("Division", 9, { divisionId: 9, divisionDescription: "Later Division", divisionAbbreviation: "LTR", isActive: true })
+      );
+      vi.mocked(createServiceClient).mockReturnValue(db.client as never);
+
+      const result = await importGems({ dryRun: false, userId: null, timeBudgetMs: -1 });
+      expect(result).toMatchObject({ status: "partial", sessions_linked: 1 });
+    });
   });
 
   it("does not start while another import is running", async () => {

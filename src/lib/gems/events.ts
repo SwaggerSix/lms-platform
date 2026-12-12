@@ -16,3 +16,13 @@ export const EVENT_COLUMNS = [
 
 /** List rows carry the customer's name so the grid needs no second call. */
 export const EVENT_LIST_COLUMNS = `${EVENT_COLUMNS}, customer:gems_customers(id, name)`;
+
+/**
+ * What the API returns of an event's linked LMS class sessions: the
+ * session, its course, and counts of people. The view counts them so no
+ * learner's name or email address is read for the GEMS screens.
+ */
+export const CLASS_SESSION_COLUMNS = [
+  "ilt_session_id", "title", "session_date", "start_time", "end_time", "timezone", "status",
+  "course_id", "course_title", "on_roster", "attended", "absent",
+].join(", ");

@@ -237,6 +237,42 @@ describe("events", () => {
     expect(calls.filter((c) => c.table === "gems_training_events")).toEqual([]);
   });
 
+  it("returns an event's class sessions from the counting view, never reading the rosters", async () => {
+    signIn("manager");
+    const SESSION = {
+      ilt_session_id: "dddddddd-0000-4000-8000-000000000001", title: "Example Course 2031-004",
+      session_date: "2031-03-03", on_roster: 12, attended: 10, absent: 2,
+    };
+    const { calls } = fakeService({
+      grants: ["gems.finance.view"],
+      respond: (c) =>
+        c.table === "gems_training_events"
+          ? { data: { id: EVENT, event_code: "2031-004" } }
+          : { data: c.table === "gems_event_class_sessions" ? [SESSION] : [] },
+    });
+
+    const res = await eventById.GET(req(`/api/gems/events/${EVENT}`), ctx(EVENT));
+    expect(res.status).toBe(200);
+    expect((await res.json()).class_sessions).toEqual([SESSION]);
+
+    expect(calls.find((c) => c.table === "gems_event_class_sessions")!.filters).toContainEqual(["eq", ["event_id", EVENT]]);
+    // People are counted in the database; their rows never reach this route.
+    const tables = calls.map((c) => c.table);
+    for (const table of ["ilt_roster_entries", "ilt_attendance", "ilt_sessions"]) expect(tables).not.toContain(table);
+  });
+
+  it("does not answer for an event whose class sessions cannot be read", async () => {
+    signIn("manager");
+    fakeService({
+      grants: ["gems.schedule"],
+      respond: (c) =>
+        c.table === "gems_event_class_sessions"
+          ? { error: { code: "42501", message: "permission denied" } }
+          : { data: c.table === "gems_training_events" ? { id: EVENT } : [] },
+    });
+    expect((await eventById.GET(req(`/api/gems/events/${EVENT}`), ctx(EVENT))).status).toBe(500);
+  });
+
   it("changes status through the recording function, as the caller", async () => {
     signIn("manager");
     const { rpcs } = fakeService({ grants: ["gems.schedule"] });

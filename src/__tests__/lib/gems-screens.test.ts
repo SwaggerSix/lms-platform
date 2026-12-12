@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { sessionTimes } from "@/components/gems/event-class-sessions";
 import { formChanges, formatDate, formatDateRange, personName } from "@/components/gems/format";
 import { optionsFor } from "@/components/gems/use-gems-lookups";
 
@@ -63,5 +64,19 @@ describe("optionsFor", () => {
       { value: "1", label: "Active Customer" },
       { value: "2", label: "Old Customer (inactive)" },
     ]);
+  });
+});
+
+describe("class session times", () => {
+  it("shows start and end without seconds, then the time zone", () => {
+    expect(sessionTimes({ start_time: "09:00:00", end_time: "17:00:00", timezone: "America/New_York" })).toBe(
+      "09:00 – 17:00 America/New_York"
+    );
+  });
+
+  it("shows what there is, and no time zone when there is no time", () => {
+    expect(sessionTimes({ start_time: "09:00:00", end_time: null, timezone: "America/Chicago" })).toBe("09:00 America/Chicago");
+    expect(sessionTimes({ start_time: null, end_time: null, timezone: "America/Chicago" })).toBe("");
+    expect(sessionTimes({ start_time: "13:30:00", end_time: "15:00:00", timezone: null })).toBe("13:30 – 15:00");
   });
 });

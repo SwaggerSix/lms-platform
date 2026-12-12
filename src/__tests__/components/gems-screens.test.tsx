@@ -54,7 +54,7 @@ function api(overrides: Record<string, unknown> = {}) {
     "/api/gems/locations": { items: [], total: 0 },
     "/api/gems/contacts": { items: [], total: 0 },
     "/api/gems/events": { items: [{ ...EVENT_ITEM, customer: { id: "c-1", name: "Example Agency" } }], total: 1 },
-    [`/api/gems/events/${EVENT}`]: { item: EVENT_ITEM, status_history: [], ilt_session_ids: [] },
+    [`/api/gems/events/${EVENT}`]: { item: EVENT_ITEM, status_history: [], class_sessions: [] },
     "/api/gems/access": { grants: [] },
     ...overrides,
   };
@@ -192,7 +192,7 @@ describe("event page", () => {
   });
 
   it("disables a locked event's fields and unlocks it with a request of its own", async () => {
-    const sent = api({ [`/api/gems/events/${EVENT}`]: { item: { ...EVENT_ITEM, locked: true }, status_history: [], ilt_session_ids: [] } });
+    const sent = api({ [`/api/gems/events/${EVENT}`]: { item: { ...EVENT_ITEM, locked: true }, status_history: [], class_sessions: [] } });
     const user = userEvent.setup();
     render(<EventDetail eventId={EVENT} canEdit />);
     expect(await screen.findByLabelText("Expected students")).toBeDisabled();
@@ -237,7 +237,7 @@ describe("event page", () => {
       [`/api/gems/events/${EVENT}`]: {
         item: { ...EVENT_ITEM, training_location_id: "l-saved", instructor_user_id: "u-gone" },
         status_history: [],
-        ilt_session_ids: [],
+        class_sessions: [],
       },
     });
     const user = userEvent.setup();
@@ -260,6 +260,59 @@ describe("event page", () => {
     for (const name of ["Save", "Change status", "Lock", "Archive"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
+  });
+
+  describe("class sessions", () => {
+    const SESSION = {
+      ilt_session_id: "s-1", title: "Sample Course 2027-014", session_date: "2027-03-01",
+      start_time: "09:00:00", end_time: "17:00:00", timezone: "America/New_York", status: "scheduled",
+      course_id: "course-1", course_title: "Sample Course", on_roster: 8, attended: 6, absent: 1,
+    };
+    async function openTab(sessions: unknown[], isAdmin = false) {
+      api({ [`/api/gems/events/${EVENT}`]: { item: EVENT_ITEM, status_history: [], class_sessions: sessions } });
+      render(<EventDetail eventId={EVENT} canEdit={false} isAdmin={isAdmin} />);
+      await userEvent.setup().click(await screen.findByRole("tab", { name: "Class sessions" }));
+    }
+
+    it("lists the linked sessions with how many are on the roster and attended", async () => {
+      await openTab([SESSION]);
+
+      expect(screen.getByText(/1 class session linked/)).toBeInTheDocument();
+      const row = screen.getByRole("row", { name: /Sample Course 2027-014/ });
+      expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual([
+        "Mar 1, 2027", "09:00 – 17:00 America/New_York", "Sample Course 2027-014Course: Sample Course", "Scheduled", "8", "6", "1",
+      ]);
+      expect(screen.getByText("Expected students: 10.")).toBeInTheDocument();
+      expect(screen.queryByText(/different LMS course/)).not.toBeInTheDocument();
+      // Rosters are on admin pages: no link for someone who cannot open them.
+      expect(screen.getByText(/which LMS administrators can open/)).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "open class sessions" })).not.toBeInTheDocument();
+    });
+
+    it("points out a session filed under another course, and gives an administrator the way to the rosters", async () => {
+      await openTab([{ ...SESSION, course_id: "course-9", course_title: "Draft Course", status: "cancelled" }], true);
+
+      const row = screen.getByRole("row", { name: /Sample Course 2027-014/ });
+      expect(within(row).getByText("This session is under a different LMS course from the event.")).toBeInTheDocument();
+      expect(within(row).getByText("Cancelled")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "open class sessions" })).toHaveAttribute("href", "/admin/ilt-sessions");
+    });
+
+    it("shows each day's own counts for an event with several sessions, with no total", async () => {
+      await openTab([SESSION, { ...SESSION, ilt_session_id: "s-2", session_date: "2027-03-02", on_roster: 5 }]);
+      expect(screen.getByText(/2 class sessions linked/)).toBeInTheDocument();
+      const counts = screen.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell")[4].textContent);
+      expect(counts).toEqual(["8", "5"]);
+      // The same students attend each day, so adding the days up would overstate them.
+      expect(screen.queryByText(/13/)).not.toBeInTheDocument();
+    });
+
+    it("says when no session is linked yet", async () => {
+      await openTab([]);
+      expect(screen.getByText(/No LMS class session is linked to this event yet/)).toBeInTheDocument();
+      expect(screen.queryByText(/class sessions? linked/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    });
   });
 });
 
@@ -524,7 +577,7 @@ describe("events with no LMS course", () => {
   it("show what GEMS calls the course, in the list, on the calendar and on the event", async () => {
     api({
       "/api/gems/events": { items: [{ ...UNLINKED, customer: null }], total: 1 },
-      [`/api/gems/events/${EVENT}`]: { item: UNLINKED, status_history: [], ilt_session_ids: [] },
+      [`/api/gems/events/${EVENT}`]: { item: UNLINKED, status_history: [], class_sessions: [] },
     });
     const list = render(<EventsList canEdit={false} />);
     expect(await screen.findByText("Course Known Only To GEMS")).toBeInTheDocument();
@@ -577,7 +630,7 @@ describe("import screen", () => {
     in_gems: created + skipped, created, updated: 0, unchanged: 0, kept_lms: 0, skipped, gone: 0,
   });
   const RESULT = {
-    run_id: null, dry_run: true, status: "completed", issues_not_listed: 0,
+    run_id: null, dry_run: true, status: "completed", issues_not_listed: 0, sessions_linked: 0,
     stats: {
       division: stats(1), customer: stats(4), customer_division: stats(2, 1), location: stats(3), contact: stats(3), event: stats(12),
     },
@@ -604,6 +657,16 @@ describe("import screen", () => {
     const events = screen.getByRole("row", { name: /Training events/ });
     expect(within(events).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Training events", "12", "12", "0", "0", "0", "0", "0"]);
     expect(screen.getByText(/Customer division \(GEMS id 7\) was not imported/)).toBeInTheDocument();
+    expect(screen.queryByText(/Class sessions/)).not.toBeInTheDocument();
+  });
+
+  it("says how many class sessions a run would link, or did", async () => {
+    const user = userEvent.setup();
+    api({ ...IMPORT, "POST /api/gems/import": { ...RESULT, sessions_linked: 3 } });
+    render(<ImportAdmin />);
+    await screen.findByText("The import has not been run yet");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("Class sessions to link to their event: 3.")).toBeInTheDocument();
   });
 
   it("says whether the hourly import is on, and which runs the schedule started", async () => {

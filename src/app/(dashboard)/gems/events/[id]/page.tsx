@@ -8,8 +8,15 @@ export const metadata: Metadata = { title: "GEMS Training Event | LMS Platform" 
 export const dynamic = "force-dynamic";
 
 export default async function GemsEventPage({ params }: { params: Promise<{ id: string }> }) {
-  const { permissions } = await requireGemsPage("gems.schedule", "gems.finance.view");
+  const { permissions, role } = await requireGemsPage("gems.schedule", "gems.finance.view");
   const { id } = await params;
   if (!uuidParam.safeParse(id).success) notFound();
-  return <EventDetail eventId={id} canEdit={permissions.includes("gems.schedule")} />;
+  return (
+    <EventDetail
+      eventId={id}
+      canEdit={permissions.includes("gems.schedule")}
+      // /admin pages, where class rosters are, are for LMS administrators only.
+      isAdmin={role === "admin" || role === "super_admin"}
+    />
+  );
 }

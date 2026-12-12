@@ -33,6 +33,8 @@ interface ImportResult {
   status: "completed" | "partial" | "failed" | "skipped";
   reason?: string;
   stats: Record<string, Stats>;
+  /** Class sessions linked to their event by this run (or that a run would link). */
+  sessions_linked: number;
   issues: string[];
   issues_not_listed: number;
 }
@@ -202,6 +204,12 @@ export default function ImportAdmin() {
               </TableBody>
             </Table>
           </div>
+          {result.sessions_linked > 0 && (
+            <p className="mt-3 text-sm text-gray-600">
+              {result.dry_run ? "Class sessions to link to their event" : "Class sessions linked to their event"}:{" "}
+              {result.sessions_linked}.
+            </p>
+          )}
 
           {result.issues.length > 0 && (
             <>

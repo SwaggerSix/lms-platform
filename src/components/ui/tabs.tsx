@@ -73,7 +73,9 @@ function TabsTrigger({
       aria-selected={isActive}
       onClick={() => onChange(value)}
       className={cn(
-        "inline-flex items-center justify-center gap-2 whitespace-nowrap px-4 py-2.5 text-sm font-medium transition-colors",
+        // shrink-0: when the tabs are wider than the screen the list scrolls,
+        // instead of squeezing the tabs until their labels overlap.
+        "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap px-4 py-2.5 text-sm font-medium transition-colors",
         "-mb-px border-b-2",
         isActive
           ? "border-primary-600 text-primary-600"

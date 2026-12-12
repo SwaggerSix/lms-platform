@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { authorizeGems } from "@/lib/gems/authorize-gems";
-import { EVENT_COLUMNS } from "@/lib/gems/events";
+import { CLASS_SESSION_COLUMNS, EVENT_COLUMNS } from "@/lib/gems/events";
 import { dbErrorResponse, jsonError, readBody } from "@/lib/gems/http";
 import { gemsEventUpdateSchema, uuidParam } from "@/lib/gems/schemas";
 
-// GET   /api/gems/events/{id}   the event, its status history and its delivery days
+// GET   /api/gems/events/{id}   the event, its status history and its class sessions
 // PATCH /api/gems/events/{id}   edit fields, lock or unlock, archive
 //
 // Status is changed through POST .../status so every change is recorded.
@@ -29,7 +29,12 @@ export async function GET(_request: NextRequest, { params }: Ctx) {
       .select("id, from_status, to_status, changed_by, changed_at, reason")
       .eq("event_id", id)
       .order("changed_at", { ascending: true }),
-    service.from("gems_event_sessions").select("ilt_session_id").eq("event_id", id),
+    service
+      .from("gems_event_class_sessions")
+      .select(CLASS_SESSION_COLUMNS)
+      .eq("event_id", id)
+      .order("session_date", { ascending: true })
+      .order("start_time", { ascending: true }),
   ]);
   if (event.error) return dbErrorResponse("GEMS read event", event.error);
   if (!event.data) return jsonError("Not found", 404);
@@ -39,7 +44,7 @@ export async function GET(_request: NextRequest, { params }: Ctx) {
   return NextResponse.json({
     item: event.data,
     status_history: history.data ?? [],
-    ilt_session_ids: (sessions.data ?? []).map((s) => s.ilt_session_id),
+    class_sessions: sessions.data ?? [],
   });
 }
 
