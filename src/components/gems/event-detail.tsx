@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import GemsTabs from "@/components/layout/gems-tabs";
 import { errorMessage, gemsFetch } from "@/lib/gems/client";
+import EventClassSessions, { type ClassSession } from "./event-class-sessions";
 import { EVENT_TYPE_OPTIONS, EventStatusBadge } from "./event-status";
 import { formChanges, formatDateRange, formatDateTime, personName } from "./format";
 import {
@@ -88,13 +89,20 @@ function eventChanges(form: Form, item: EventItem): Record<string, unknown> {
 const NONE: SelectOption = { label: "— None —", value: "" };
 const LOOKUPS = ["reference", "customers", "locations", "contacts", "people"] as const;
 
-export default function EventDetail({ eventId, canEdit }: { eventId: string; canEdit: boolean }) {
+interface Props {
+  eventId: string;
+  canEdit: boolean;
+  /** An LMS administrator, who can open the class session pages that hold rosters. */
+  isAdmin?: boolean;
+}
+
+export default function EventDetail({ eventId, canEdit, isAdmin = false }: Props) {
   const toast = useToast();
   const lookups = useGemsLookups(LOOKUPS);
 
   const [item, setItem] = useState<EventItem | null>(null);
   const [history, setHistory] = useState<StatusChange[]>([]);
-  const [sessionCount, setSessionCount] = useState(0);
+  const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [form, setForm] = useState<Form>({});
   const [tab, setTab] = useState("details");
@@ -106,13 +114,13 @@ export default function EventDetail({ eventId, canEdit }: { eventId: string; can
 
   const load = useCallback(async () => {
     try {
-      const r = await gemsFetch<{ item: EventItem; status_history: StatusChange[]; ilt_session_ids: string[] }>(
+      const r = await gemsFetch<{ item: EventItem; status_history: StatusChange[]; class_sessions: ClassSession[] }>(
         `/api/gems/events/${eventId}`
       );
       setItem(r.item);
       setForm(toForm(r.item));
       setHistory(r.status_history);
-      setSessionCount(r.ilt_session_ids.length);
+      setSessions(r.class_sessions);
       setLoadError(null);
     } catch (err) {
       setLoadError(errorMessage(err));
@@ -265,7 +273,7 @@ export default function EventDetail({ eventId, canEdit }: { eventId: string; can
           </div>
           <p className="mt-1 text-sm text-gray-500">
             {formatDateRange(item.start_date, item.end_date)}
-            {sessionCount > 0 && ` · ${sessionCount} class session${sessionCount === 1 ? "" : "s"} linked`}
+            {sessions.length > 0 && ` · ${sessions.length} class session${sessions.length === 1 ? "" : "s"} linked`}
           </p>
         </div>
 
@@ -321,6 +329,7 @@ export default function EventDetail({ eventId, canEdit }: { eventId: string; can
           <TabsTrigger value="people">People</TabsTrigger>
           <TabsTrigger value="logistics">Logistics</TabsTrigger>
           <TabsTrigger value="notes">Notes</TabsTrigger>
+          <TabsTrigger value="sessions">Class sessions</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
         </TabsList>
 
@@ -407,6 +416,15 @@ export default function EventDetail({ eventId, canEdit }: { eventId: string; can
             {notes("course_notes", "Course notes")}
             {notes("management_notes", "Management notes")}
           </div>
+        </TabsContent>
+
+        <TabsContent value="sessions">
+          <EventClassSessions
+            sessions={sessions}
+            eventCourseId={typeof item.course_id === "string" ? item.course_id : null}
+            expectedStudents={typeof item.expected_students === "number" ? item.expected_students : null}
+            canOpenRosters={isAdmin}
+          />
         </TabsContent>
 
         <TabsContent value="history">

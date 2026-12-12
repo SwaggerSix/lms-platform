@@ -23,7 +23,8 @@ import { mergeRecord } from "./merge";
 // never overwrites a change made in the LMS (see merge.ts).
 //
 // Record types go in the order their links need: divisions, customers,
-// customer divisions, locations, contacts, then events.
+// customer divisions, locations, contacts, then events. Last, each event
+// is linked to the LMS class session made from the same GEMS event.
 //
 // A dry run does all the reading and deciding and writes nothing.
 //
@@ -54,6 +55,11 @@ export interface GemsImportResult {
   status: "completed" | "partial" | "failed" | "skipped";
   reason?: string;
   stats: Record<TargetKey, TargetStats>;
+  /**
+   * Class sessions newly linked to their event. On a dry run: how many
+   * would be, counting only events already in the LMS.
+   */
+  sessions_linked: number;
   /** What was skipped or kept and why: ids, codes and column names, never names of people or customers. */
   issues: string[];
   /** Issues beyond the first MAX_ISSUES, counted but not listed. */
@@ -328,6 +334,7 @@ export async function importGems(options: ImportOptions): Promise<GemsImportResu
     dry_run: options.dryRun,
     status: "completed",
     stats: Object.fromEntries(IMPORT_TARGETS.map((t) => [t, emptyStats()])) as Record<TargetKey, TargetStats>,
+    sessions_linked: 0,
     issues: [],
     issues_not_listed: 0,
   };
@@ -381,6 +388,17 @@ export async function importGems(options: ImportOptions): Promise<GemsImportResu
         result.status = "partial";
         break;
       }
+    }
+
+    // The ILT sync makes a class session from each GEMS event; the database
+    // joins the two by GEMS's event id (see gems_link_event_sessions). Done
+    // even after a partial run: it only links what is already there.
+    const linked = await service.rpc("gems_link_event_sessions", { p_dry_run: options.dryRun });
+    if (linked.error) {
+      note(`Linking class sessions: ${linked.error.message}`);
+      result.status = "partial";
+    } else {
+      result.sessions_linked = Number(linked.data ?? 0);
     }
   } catch (err) {
     note(message(err));
