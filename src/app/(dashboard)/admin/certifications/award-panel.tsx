@@ -626,7 +626,7 @@ export default function AwardPanel({
               <section>
                 <h3 className="text-sm font-semibold text-gray-900">Out of exam attempts ({examsFailed.length})</h3>
                 <p className="mt-0.5 text-xs text-gray-500">
-                  They can&apos;t retake the final exam until you open another attempt. Each course tells learners to expect a waiting period and a short refresher first; neither is checked here, so open it when you judge they&apos;re ready.
+                  They can&apos;t retake the final exam until you open another attempt. Each course tells learners you&apos;ll be in touch about next steps, so contact them, then open it when you judge they&apos;re ready.
                 </p>
                 <ul className="mt-3 divide-y divide-gray-100 rounded-lg border border-amber-200 bg-amber-50/40">
                   {examsFailed.map((f) => {
