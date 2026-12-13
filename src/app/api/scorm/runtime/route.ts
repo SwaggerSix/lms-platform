@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isScormFailed, isUuid, sanitizeRuntimeState, scorePercent } from "@/lib/scorm/package";
-import { notifyExamFailed } from "@/lib/certifications/exam-fail";
+import { extraAttempts, notifyExamFailed } from "@/lib/certifications/exam-fail";
 
 /**
  * SCORM runtime persistence (resume + score), stored on the learner's
@@ -114,10 +114,19 @@ export async function PUT(request: NextRequest) {
     existing?.bookmark_data && typeof existing.bookmark_data === "object" && !Array.isArray(existing.bookmark_data)
       ? (existing.bookmark_data as Record<string, unknown>)
       : {};
+  // Staff opened another exam attempt (reopenExam) while this tab was open: it
+  // still holds the state from before, and saving it would put the learner
+  // back to "no attempts left". Refused until the course is opened again,
+  // which loads the reopened state.
+  const prevScorm = sanitizeRuntimeState(prevBookmark.scorm ?? null);
+  if (extraAttempts(state.suspendData) < extraAttempts(prevScorm?.suspendData)) {
+    return NextResponse.json({ error: "This course was updated. Open it again to continue.", stale: true }, { status: 409 });
+  }
+
   const now = new Date().toISOString();
   const failed = isScormFailed(state);
   // Newly failed: it wasn't on the last save. Later saves of the same fail stay quiet.
-  const newlyFailed = failed && !isScormFailed(sanitizeRuntimeState(prevBookmark.scorm ?? null));
+  const newlyFailed = failed && !isScormFailed(prevScorm);
   const bookmark: Record<string, unknown> = { ...prevBookmark, scorm: { ...state, updatedAt: now } };
   if (newlyFailed) bookmark.examFailedAt = now;
   else if (!failed) delete bookmark.examFailedAt;

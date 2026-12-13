@@ -114,6 +114,11 @@
     for (var i = 0; i < p.length; i++) { var j = modIndex(p[i]); if (j >= 0 && !modDone(j)) out.push(MODS[j]); }
     return out;
   }
+  // Extra attempts staff opened from the LMS (S.e.a): each took 1 off S.e.n, so
+  // the limit check (S.e.n >= EX.attempts) is unchanged and these give the true
+  // numbers to show: "attempt 3 of 3".
+  function exUsed() { return S.e.n + (S.e.a || 0); }
+  function exTotal() { return EX.attempts + (S.e.a || 0); }
   function requiredForExam() { var r = []; for (var i = 0; i < MODS.length; i++) if (!MODS[i].final) r.push(i); return r; }
   function examUnlocked() {
     if (RUNTIME.unlock) return true;
@@ -163,7 +168,7 @@
         if (S.e.p) { cls += " done"; st = "✓"; stTxt = "Passed"; }
         else if (!examUnlocked()) { cls += " lock"; stTxt = "Locked"; }
         else if (S.e.n >= EX.attempts) { stTxt = "Attempts used"; }
-        else stTxt = S.e.n ? "Attempt " + S.e.n + " of " + EX.attempts + " used" : "Available";
+        else stTxt = exUsed() ? "Attempt " + exUsed() + " of " + exTotal() + " used" : "Available";
       } else if (it.practical) { stTxt = "Marked by your assessor"; }
       else { stTxt = ""; }
       var inner = '<span class="' + cls + '" aria-hidden="true">' + st + '</span><span class="lbl">' +
@@ -226,8 +231,8 @@
       "<li>" + esc(HAND.home) + "</li>" +
       "<li>Captions are on by default. Use the Captions button under each video to turn them off or on.</li></ul></div>";
     h += '<div class="card"><h2>Your progress</h2><p>' + done + " of " + req.length + " modules complete. " +
-      (S.e.p ? '<span class="status ok">Final exam passed</span>' : (S.e.n ? "Final exam attempts used: " + S.e.n + " of " + EX.attempts + "." : "Final exam not yet taken.")) +
-      '</p><button type="button" class="btn" id="cont">' + (done || S.e.n ? "Continue" : "Start the course") + "</button></div>";
+      (S.e.p ? '<span class="status ok">Final exam passed</span>' : (exUsed() ? "Final exam attempts used: " + exUsed() + " of " + exTotal() + "." : "Final exam not yet taken.")) +
+      '</p><button type="button" class="btn" id="cont">' + (done || exUsed() ? "Continue" : "Start the course") + "</button></div>";
     h += downloadsCard();
     main.innerHTML = h;
     document.getElementById("cont").addEventListener("click", function () { go(nextKey()); });
@@ -1290,7 +1295,9 @@
     if (S.e.r) main.appendChild(examResult());
     if (S.e.p) return;
     if (S.e.n >= EX.attempts) {
-      main.appendChild(el("div", { "class": "notice warn" }, "<p><strong>No attempts left in this course window.</strong></p>" + EX.retake));
+      // After an extra attempt the course's own text ("you've used both attempts… one more") no longer fits.
+      main.appendChild(el("div", { "class": "notice warn" }, "<p><strong>No attempts left in this course window.</strong></p>" +
+        (S.e.a ? "<p>You've used every attempt, including the extra one opened for you. Your assessor has been told and will be in touch about next steps.</p>" : EX.retake)));
       return;
     }
     var c = el("div", { "class": "card" });
@@ -1298,10 +1305,10 @@
       "<p><strong>In this course:</strong> " + EX.total + " questions, " + EX.time + " minutes. To pass: " + EX.overall + "% overall" +
       (EX.domainMin ? ", at least " + EX.domainMin + "% in every area" : "") + ", and every critical question correct. " +
       "The timer starts when you press Start and keeps running if you leave. When time runs out, your answers are submitted automatically.</p>" +
-      "<p>Attempts used: " + S.e.n + " of " + EX.attempts + ".</p>";
-    var b = el("button", { type: "button", "class": "btn" }, "Start attempt " + (S.e.n + 1) + " of " + EX.attempts);
+      "<p>Attempts used: " + exUsed() + " of " + exTotal() + ".</p>";
+    var b = el("button", { type: "button", "class": "btn" }, "Start attempt " + (exUsed() + 1) + " of " + exTotal());
     b.addEventListener("click", function () {
-      if (window.confirm("Start attempt " + (S.e.n + 1) + " of " + EX.attempts + "? The " + EX.time + "-minute timer starts now.")) startExam();
+      if (window.confirm("Start attempt " + (exUsed() + 1) + " of " + exTotal() + "? The " + EX.time + "-minute timer starts now.")) startExam();
     });
     c.appendChild(b);
     main.appendChild(c);
@@ -1311,7 +1318,7 @@
     var x = S.x;
     if (Date.now() >= x.t) { gradeExam(true); render(); return; }
     var timer = el("div", { "class": "timer", id: "ex-timer" });
-    timer.innerHTML = '<span>Attempt ' + S.e.n + " of " + EX.attempts + '</span><span>Time left: <strong id="ex-left" style="color:#fff">' + fmtTime(x.t - Date.now()) + "</strong></span>";
+    timer.innerHTML = '<span>Attempt ' + exUsed() + " of " + exTotal() + '</span><span>Time left: <strong id="ex-left" style="color:#fff">' + fmtTime(x.t - Date.now()) + "</strong></span>";
     main.appendChild(timer);
     var form = el("form", { id: "exam-form", novalidate: "" });
     x.q.forEach(function (idx, n) {
