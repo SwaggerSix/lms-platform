@@ -24,6 +24,17 @@ interface Ready {
   completedAt?: string | null;
 }
 
+interface ExamFailed {
+  userId: string;
+  name: string;
+  email: string;
+  courseId: string;
+  course: string;
+  attempts: number | null;
+  score: number | null;
+  since: string | null;
+}
+
 interface PushbackAnswer {
   position: number;
   prompt: { speaker: string; text: string };
@@ -356,6 +367,9 @@ export default function AwardPanel({
   const [holders, setHolders] = useState<Holder[]>([]);
   const [ready, setReady] = useState<Ready[]>([]);
   const [capstone, setCapstone] = useState<Capstone | null>(null);
+  const [examsFailed, setExamsFailed] = useState<ExamFailed[]>([]);
+  const [reopening, setReopening] = useState<string | null>(null);
+  const [reopenNote, setReopenNote] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [memo, setMemo] = useState(today());
   const [briefing, setBriefing] = useState(today());
@@ -372,6 +386,7 @@ export default function AwardPanel({
       setHolders(body.holders);
       setReady(body.ready);
       setCapstone(body.capstone ?? null);
+      setExamsFailed(body.examsFailed ?? []);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -383,6 +398,7 @@ export default function AwardPanel({
     if (isOpen) {
       setOpen(null);
       setConfirmRevoke(null);
+      setReopening(null);
       setNotice(null);
       setLoading(true);
       load();
@@ -399,6 +415,33 @@ export default function AwardPanel({
     if (!res.ok) {
       setCapstone((c) => (c ? { ...c, notifyMe: !on } : c));
       setError('Could not save that setting');
+    }
+  };
+
+  const reopenExam = async (f: ExamFailed) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/certifications/award/reopen-exam', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          certification_id: certificationId,
+          user_id: f.userId,
+          course_id: f.courseId,
+          ...(reopenNote.trim() ? { note: reopenNote.trim() } : {}),
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Could not open another attempt');
+      setNotice({ text: `${f.name} has another ${f.course} final exam attempt and has been emailed.`, warn: false });
+      setReopening(null);
+      setReopenNote('');
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -579,6 +622,76 @@ export default function AwardPanel({
           </div>
         ) : (
           <>
+            {examsFailed.length > 0 && (
+              <section>
+                <h3 className="text-sm font-semibold text-gray-900">Out of exam attempts ({examsFailed.length})</h3>
+                <p className="mt-0.5 text-xs text-gray-500">
+                  They can&apos;t retake the final exam until you open another attempt. Each course tells learners to expect a waiting period and a short refresher first; neither is checked here, so open it when you judge they&apos;re ready.
+                </p>
+                <ul className="mt-3 divide-y divide-gray-100 rounded-lg border border-amber-200 bg-amber-50/40">
+                  {examsFailed.map((f) => {
+                    const key = `${f.userId}:${f.courseId}`;
+                    return (
+                      <li key={key} className="p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-gray-900">{f.name}</p>
+                            <p className="truncate text-xs text-gray-500">
+                              {f.email} · {f.course}
+                              {f.attempts ? ` · ${f.attempts} ${f.attempts === 1 ? 'attempt' : 'attempts'} used` : ''}
+                              {f.score !== null ? ` · last score ${f.score}%` : ''}
+                              {f.since ? ` · since ${fmt(f.since)}` : ''}
+                            </p>
+                          </div>
+                          {reopening !== key && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReopening(key);
+                                setReopenNote('');
+                              }}
+                              className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-800 hover:bg-gray-50"
+                            >
+                              Open another attempt
+                            </button>
+                          )}
+                        </div>
+                        {reopening === key && (
+                          <div className="mt-3 space-y-2">
+                            <label className="block text-xs font-medium text-gray-700" htmlFor={`reopen-note-${key}`}>
+                              Note to {f.name} (optional, goes in the email telling them the attempt is open)
+                            </label>
+                            <textarea
+                              id={`reopen-note-${key}`}
+                              value={reopenNote}
+                              onChange={(e) => setReopenNote(e.target.value)}
+                              rows={3}
+                              maxLength={2000}
+                              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                              placeholder="For example, what to review before they sit it."
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => reopenExam(f)}
+                                className="rounded-lg bg-primary-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50"
+                              >
+                                Open attempt and email {f.name}
+                              </button>
+                              <button type="button" onClick={() => setReopening(null)} className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700">
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+
             <section>
               <h3 className="text-sm font-semibold text-gray-900">Exam passed, not certified yet ({ready.length})</h3>
               {ready.length === 0 ? (

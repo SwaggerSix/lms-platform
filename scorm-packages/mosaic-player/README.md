@@ -17,6 +17,14 @@ copy of the player's source.
 
 ## Change log
 
+**13 Dec 2026 — extra exam attempts opened from the LMS.** After both final
+exam attempts are used, the course says an instructor will open a final
+attempt. The Award screen can now do that ("Open another attempt",
+`src/lib/certifications/exam-fail.ts` `reopenExam`): it takes 1 off the
+attempts counted (`S.e.n`) and adds 1 to a new `S.e.a`, extra attempts opened.
+The limit check is unchanged, so this works with the player as it was; the
+player now adds `S.e.a` to the numbers it shows ("Start attempt 3 of 3").
+
 **10 Dec 2026 — MOS-100 videos carry the new narration.** The five segments
 re-recorded on 9 Dec (M2-09, M5-11, M5-17, M5-26, M9-21) and the changed
 screens (also M2-15, M5-06, M5-24, M8-45) were spliced into `M2`, `M5`, `M9`

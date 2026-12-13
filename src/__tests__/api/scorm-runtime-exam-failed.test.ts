@@ -13,7 +13,8 @@ const LESSON = "22222222-2222-4222-8222-222222222222";
 let progress: { id: string; bookmark_data: Record<string, any> } | null;
 const notify = vi.hoisted(() => ({ calls: [] as any[], fail: false }));
 
-vi.mock("@/lib/certifications/exam-fail", () => ({
+vi.mock("@/lib/certifications/exam-fail", async (orig) => ({
+  ...(await orig<typeof import("@/lib/certifications/exam-fail")>()),
   notifyExamFailed: async (_s: unknown, args: unknown) => {
     notify.calls.push(args);
     if (notify.fail) throw new Error("email down");
@@ -54,14 +55,14 @@ vi.mock("@/lib/supabase/service", () => ({
 
 import { PUT } from "@/app/api/scorm/runtime/route";
 
-const save = (lessonStatus: string, scoreRaw: number | null = null) =>
+const save = (lessonStatus: string, scoreRaw: number | null = null, suspendData = '{"e":{"n":2,"sc":74}}') =>
   PUT(
     new NextRequest("http://localhost/api/scorm/runtime", {
       method: "PUT",
       body: JSON.stringify({
         enrollment_id: ENROLLMENT,
         lesson_id: LESSON,
-        state: { lessonStatus, suspendData: '{"e":{"n":2,"sc":74}}', scoreRaw, scoreMin: 0, scoreMax: 100 },
+        state: { lessonStatus, suspendData, scoreRaw, scoreMin: 0, scoreMax: 100 },
       }),
     })
   );
@@ -99,5 +100,22 @@ describe("PUT /api/scorm/runtime — exam failed", () => {
     notify.fail = true;
     expect((await save("failed", 74)).status).toBe(200);
     expect(progress!.bookmark_data.scorm.lessonStatus).toBe("failed");
+  });
+
+  it("refuses a save from a tab left open across a reopen, so it can't undo it", async () => {
+    await save("failed", 74);
+    // Staff open another attempt: 1 off the count, 1 extra attempt.
+    progress!.bookmark_data.scorm.suspendData = '{"e":{"n":1,"a":1,"sc":74}}';
+    progress!.bookmark_data.scorm.lessonStatus = "incomplete";
+
+    const stale = await save("failed", 74);
+    expect(stale.status).toBe(409);
+    expect(progress!.bookmark_data.scorm.lessonStatus).toBe("incomplete");
+    expect(notify.calls).toHaveLength(1);
+
+    // The reopened course saves normally, and a third fail tells staff again.
+    expect((await save("incomplete", null, '{"e":{"n":2,"a":1,"sc":74},"x":{"t":1}}')).status).toBe(200);
+    expect((await save("failed", 78, '{"e":{"n":2,"a":1,"sc":78}}')).status).toBe(200);
+    expect(notify.calls).toHaveLength(2);
   });
 });

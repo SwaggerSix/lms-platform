@@ -12,13 +12,18 @@
  *   same people told when work is handed in). Called by /api/scorm/runtime the
  *   moment the status becomes "failed". Best effort.
  * - failedExams: who is still in that state, for the weekly digest
- *   (digest.ts), so one missed email isn't the end of it.
+ *   (digest.ts) and the Award screen, so one missed email isn't the end of it.
+ * - reopenExam: the Award screen's "Open another attempt". Gives the learner
+ *   one more try and emails them. Nothing is enforced (no wait, no refresher):
+ *   when a learner is ready is the assessor's call. Who reopened it and when
+ *   is kept on the learner's progress row (`bookmark_data.examReopen`).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendEmail } from "@/lib/email/sender";
 import { customTemplate } from "@/lib/email/templates";
 import { courseShortName } from "./capstone-service";
 import { requiredCourseIds } from "./requirements";
+import { isScormFailed, sanitizeRuntimeState } from "@/lib/scorm/package";
 
 const appUrl = () => (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
 
@@ -29,16 +34,38 @@ export interface ExamOutcome {
   score: number | null;
 }
 
-/** Attempts and score from the Mosaic player's saved state (`e: {n, sc}`); nulls for any other package. */
+/**
+ * The Mosaic player's exam record inside its saved state: `e.n` attempts
+ * counted against the course's limit, `e.a` extra attempts staff have opened
+ * (reopenExam: each one takes 1 off `n` and adds 1 to `a`, so `n + a` is how
+ * many the learner has really taken), `e.sc` last score, `x` an exam under way.
+ * Null for any other package.
+ */
+function mosaicExam(suspendData: string | null | undefined) {
+  try {
+    const o = suspendData ? (JSON.parse(suspendData) as { e?: Record<string, unknown>; x?: unknown }) : null;
+    const e = o?.e;
+    if (!o || !e || typeof e !== "object" || typeof e.n !== "number" || !Number.isFinite(e.n)) return null;
+    const extra = typeof e.a === "number" && Number.isFinite(e.a) && e.a > 0 ? e.a : 0;
+    return { state: o as Record<string, unknown>, e, n: e.n, extra, running: o.x != null };
+  } catch {
+    return null; // not this player's state
+  }
+}
+
+/** Extra attempts staff have opened, per the saved state (0 for any other package). */
+export function extraAttempts(suspendData: string | null | undefined): number {
+  return mosaicExam(suspendData)?.extra ?? 0;
+}
+
+/** Attempts and score from the Mosaic player's saved state; nulls for any other package. */
 export function examOutcome(suspendData: string | null | undefined, fallbackScore?: number | null): ExamOutcome {
   let attempts: number | null = null;
   let score: number | null = null;
-  try {
-    const e = suspendData ? (JSON.parse(suspendData) as { e?: { n?: unknown; sc?: unknown } })?.e : null;
-    if (e && typeof e.n === "number" && Number.isFinite(e.n) && e.n > 0) attempts = e.n;
-    if (e && typeof e.sc === "number" && Number.isFinite(e.sc)) score = e.sc;
-  } catch {
-    /* not this player's state */
+  const m = mosaicExam(suspendData);
+  if (m) {
+    if (m.n + m.extra > 0) attempts = m.n + m.extra;
+    if (typeof m.e.sc === "number" && Number.isFinite(m.e.sc)) score = m.e.sc;
   }
   if (score === null && typeof fallbackScore === "number" && Number.isFinite(fallbackScore)) score = fallbackScore;
   return { attempts, score: score === null ? null : Math.round(score) };
@@ -103,7 +130,7 @@ export async function notifyExamFailed(
   const tpl = customTemplate({
     subject: title,
     bodyText:
-      `${summary} They can't take it again until someone opens another attempt for them, and the course tells them their instructor will be in touch.` +
+      `${summary} They can't take it again until you open another attempt for them: Award screen, "Out of exam attempts". The course tells them their assessor will be in touch.` +
       (certNames.length ? `\n\nThis holds up: ${certNames.join(", ")}.` : "") +
       (learner?.email ? `\n\nYou can reach them at ${learner.email}.` : ""),
     ctaText: "Open the Award screen",
@@ -135,13 +162,12 @@ export interface FailedExam {
   since: string | null;
 }
 
-/** Learners whose final exam in one of these courses is failed with no attempt left, right now. */
-export async function failedExams(service: SupabaseClient, courseIds: string[]): Promise<FailedExam[]> {
-  if (!courseIds.length) return [];
+/** The SCORM lessons of these courses: lesson id → course id. */
+async function scormLessons(service: SupabaseClient, courseIds: string[]): Promise<Map<string, string>> {
   const { data: mods, error: me } = await service.from("modules").select("id, course_id").in("course_id", courseIds).limit(2000);
   if (me) throw new Error(me.message);
   const courseOfModule = new Map(((mods ?? []) as { id: string; course_id: string }[]).map((m) => [m.id, m.course_id]));
-  if (!courseOfModule.size) return [];
+  if (!courseOfModule.size) return new Map();
   const { data: lessons, error: le } = await service
     .from("lessons")
     .select("id, module_id")
@@ -149,9 +175,13 @@ export async function failedExams(service: SupabaseClient, courseIds: string[]):
     .eq("content_type", "scorm")
     .limit(2000);
   if (le) throw new Error(le.message);
-  const courseOfLesson = new Map(
-    ((lessons ?? []) as { id: string; module_id: string }[]).map((l) => [l.id, courseOfModule.get(l.module_id)!])
-  );
+  return new Map(((lessons ?? []) as { id: string; module_id: string }[]).map((l) => [l.id, courseOfModule.get(l.module_id)!]));
+}
+
+/** Learners whose final exam in one of these courses is failed with no attempt left, right now. */
+export async function failedExams(service: SupabaseClient, courseIds: string[]): Promise<FailedExam[]> {
+  if (!courseIds.length) return [];
+  const courseOfLesson = await scormLessons(service, courseIds);
   if (!courseOfLesson.size) return [];
   const { data: rows, error } = await service
     .from("lesson_progress")
@@ -169,4 +199,96 @@ export async function failedExams(service: SupabaseClient, courseIds: string[]):
     outcome: examOutcome(r.suspend_data, r.score == null ? null : Number(r.score)),
     since: r.failed_at ?? r.updated_at ?? null,
   }));
+}
+
+type Fail = { ok: false; status: number; error: string };
+const fail = (status: number, error: string): Fail => ({ ok: false, status, error });
+
+/**
+ * Open one more final exam attempt for a learner who has none left.
+ *
+ * Works on the Mosaic player's saved state: one attempt comes off the count
+ * the course checks against its limit, and one is added to the extra attempts
+ * opened, so the course shows "attempt 3 of 3" and the record still says how
+ * many were really taken. A course tab the learner left open still holds the
+ * old state; /api/scorm/runtime refuses its saves (fewer extra attempts than
+ * the record), so it can't undo this.
+ */
+export async function reopenExam(
+  service: SupabaseClient,
+  args: { learnerId: string; courseId: string; reopenedBy: string; note?: string; now?: Date }
+): Promise<{ ok: true; attempt: number } | Fail> {
+  const lessons = await scormLessons(service, [args.courseId]);
+  if (!lessons.size) return fail(404, "Not found");
+  const { data: rows, error } = await service
+    .from("lesson_progress")
+    .select("id, bookmark_data")
+    .eq("user_id", args.learnerId)
+    .in("lesson_id", [...lessons.keys()])
+    .limit(50);
+  if (error) {
+    console.error("Exam reopen error:", error.message);
+    return fail(500, "Internal server error");
+  }
+  type Row = { id: string; bookmark_data: Record<string, unknown> | null };
+  const row = ((rows ?? []) as Row[]).find((r) => isScormFailed(sanitizeRuntimeState((r.bookmark_data as { scorm?: unknown } | null)?.scorm ?? null)));
+  if (!row) return fail(409, "This learner isn't out of exam attempts.");
+  const bookmark = row.bookmark_data as Record<string, unknown>;
+  const scorm = bookmark.scorm as Record<string, unknown>;
+  const m = mosaicExam(typeof scorm.suspendData === "string" ? scorm.suspendData : null);
+  if (!m || m.n < 1 || m.running) return fail(409, "This course's exam can't be reopened from here.");
+
+  const now = (args.now ?? new Date()).toISOString();
+  const suspendData = JSON.stringify({ ...m.state, e: { ...m.e, n: m.n - 1, a: m.extra + 1 } });
+  const next: Record<string, unknown> = {
+    ...bookmark,
+    scorm: {
+      ...scorm,
+      suspendData,
+      lessonStatus: scorm.lessonStatus === "failed" ? "incomplete" : scorm.lessonStatus,
+      successStatus: scorm.successStatus === "failed" ? "unknown" : scorm.successStatus,
+      updatedAt: now,
+    },
+    examReopen: { at: now, by: args.reopenedBy },
+  };
+  delete next.examFailedAt;
+
+  // Only if the learner's progress hasn't been saved again since we read it.
+  let q = service.from("lesson_progress").update({ bookmark_data: next }).eq("id", row.id);
+  q = typeof scorm.updatedAt === "string" ? q.eq("bookmark_data->scorm->>updatedAt", scorm.updatedAt) : q;
+  const { data: upd, error: ue } = await q.select("id");
+  if (ue) {
+    console.error("Exam reopen error:", ue.message);
+    return fail(500, "Internal server error");
+  }
+  if (!upd || upd.length === 0) return fail(409, "This learner's progress changed just now. Try again.");
+
+  const attempt = m.n + m.extra + 1;
+  await notifyExamReopened(service, { ...args, attempt }).catch((e) =>
+    console.error("[exam reopened] email:", (e as Error).message)
+  );
+  return { ok: true, attempt };
+}
+
+async function notifyExamReopened(
+  service: SupabaseClient,
+  args: { learnerId: string; courseId: string; note?: string; attempt: number }
+) {
+  const [{ data: u }, { data: course }] = await Promise.all([
+    service.from("users").select("email, first_name").eq("id", args.learnerId).maybeSingle(),
+    service.from("courses").select("title").eq("id", args.courseId).maybeSingle(),
+  ]);
+  if (!u?.email) return;
+  const courseName = courseShortName(course?.title) ?? "your course";
+  const tpl = customTemplate({
+    subject: `${courseName}: another final exam attempt is open`,
+    bodyText:
+      `Hi ${u.first_name || "there"},\n\n` +
+      `Another attempt at the ${courseName} final exam is open for you. Take it when you're ready: open the course and go to Final exam.` +
+      `\n\nIf the course is already open in a browser tab, close that tab and open the course again first.` +
+      (args.note?.trim() ? `\n\nA note from your assessor:\n${args.note.trim()}` : ""),
+    ctaText: "Open the course",
+    ctaUrl: `${appUrl()}/learn/player/${args.courseId}`,
+  });
+  await sendEmail({ to: u.email, subject: tpl.subject, html: tpl.html, text: tpl.text });
 }

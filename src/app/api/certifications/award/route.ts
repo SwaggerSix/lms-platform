@@ -8,6 +8,8 @@ import { sendAwardedEmail, sendRevokedEmail } from "@/lib/certifications/notify"
 import { syncCertificationToPortal } from "@/lib/integrations/partner-portal/certification";
 import { submissionsFor, type PushbackRow, type SubmissionRow } from "@/lib/certifications/capstone-service";
 import { finishedAll, requiredCourseIds } from "@/lib/certifications/requirements";
+import { failedExams } from "@/lib/certifications/exam-fail";
+import { courseShortName } from "@/lib/certifications/capstone-service";
 import { answeredLate, answerSeconds, capstoneFor, latestOf, passDates, type CapstoneConfig } from "@/lib/certifications/capstone";
 
 /**
@@ -115,9 +117,41 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // Out of exam attempts in a required course: can't go on until one is opened.
+  let examsFailed: { userId: string; name: string; email: string; courseId: string; course: string; attempts: number | null; score: number | null; since: string | null }[] = [];
+  if (courseIds.length) {
+    try {
+      const stuck = (await failedExams(service, courseIds)).filter((f) => !activeHolders.has(f.userId));
+      if (stuck.length) {
+        const [{ data: us }, { data: cs }] = await Promise.all([
+          service.from("users").select("id, first_name, last_name, email, organization_id").in("id", [...new Set(stuck.map((f) => f.userId))]),
+          service.from("courses").select("id, title").in("id", [...new Set(stuck.map((f) => f.courseId))]),
+        ]);
+        const people = new Map((us ?? []).map((u: any) => [u.id, u]));
+        const titles = new Map((cs ?? []).map((c: any) => [c.id, courseShortName(c.title) ?? c.title]));
+        examsFailed = stuck
+          .filter((f) => people.has(f.userId) && (!scopeOrg || people.get(f.userId).organization_id === scopeOrg))
+          .map((f) => ({
+            userId: f.userId,
+            name: fullName(people.get(f.userId)),
+            email: people.get(f.userId).email ?? "",
+            courseId: f.courseId,
+            course: titles.get(f.courseId) ?? "Required course",
+            attempts: f.outcome.attempts,
+            score: f.outcome.score,
+            since: f.since,
+          }))
+          .sort((x, y) => (x.since ?? "").localeCompare(y.since ?? ""));
+      }
+    } catch (e) {
+      console.error("Award list error:", (e as Error).message);
+      return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    }
+  }
+
   const cfg = capstoneFor(cert.capstone_key);
   if (!cfg) {
-    return NextResponse.json({ certification: { id: cert.id, name: cert.name }, holders, ready, capstone: null });
+    return NextResponse.json({ certification: { id: cert.id, name: cert.name }, holders, ready, examsFailed, capstone: null });
   }
 
   // Capstone hand-ins: what each learner has sent, its marks, and pushback timing.
@@ -154,6 +188,7 @@ export async function GET(request: NextRequest) {
     certification: { id: cert.id, name: cert.name },
     holders,
     ready,
+    examsFailed,
     capstone: {
       pieces: cfg.pieces.map((p) => ({ kind: p.kind, label: p.label, pushback: !!p.pushback, requiredNote: p.requiredNote ?? null })),
       work,

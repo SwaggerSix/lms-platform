@@ -8,7 +8,7 @@ vi.mock("@/lib/email/sender", () => ({
   },
 }));
 
-import { examOutcome, outcomeText, notifyExamFailed, failedExams } from "@/lib/certifications/exam-fail";
+import { examOutcome, extraAttempts, outcomeText, notifyExamFailed, failedExams, reopenExam } from "@/lib/certifications/exam-fail";
 import { sendWeeklyDigests } from "@/lib/certifications/digest";
 import { isScormFailed } from "@/lib/scorm/package";
 
@@ -55,6 +55,17 @@ function table(name: string) {
     order: () => q,
     limit: () => q,
     maybeSingle: () => ((one = true), q),
+    update: (patch: Row) => {
+      const u: any = {
+        eq: (c: string, v: unknown) => (preds.push((r) => (c.includes("->") ? pick(r, c) : r[c]) === v), u),
+        select: async () => {
+          const hit = run();
+          hit.forEach((r) => Object.assign(r, patch));
+          return { data: hit.map((r) => ({ id: r.id })), error: null };
+        },
+      };
+      return u;
+    },
     insert: async (rows: Row[]) => {
       inserted[name] = [...(inserted[name] ?? []), ...rows];
       return { error: null };
@@ -88,8 +99,8 @@ beforeEach(() => {
     modules: [{ id: "m1", course_id: "mos100" }, { id: "m2", course_id: "mos220" }],
     lessons: [{ id: "l1", module_id: "m1", content_type: "scorm" }, { id: "l2", module_id: "m2", content_type: "scorm" }],
     lesson_progress: [
-      { user_id: "lo", lesson_id: "l1", score: 74, bookmark_data: { examFailedAt: "2026-11-28T21:31:00Z", scorm: { lessonStatus: "failed", suspendData: SUSPEND, updatedAt: "2026-12-01T10:00:00Z" } } },
-      { user_id: "chris", lesson_id: "l1", score: null, bookmark_data: { scorm: { lessonStatus: "incomplete", suspendData: "{}" } } },
+      { id: "lp-lo", user_id: "lo", lesson_id: "l1", score: 74, bookmark_data: { examFailedAt: "2026-11-28T21:31:00Z", scorm: { lessonStatus: "failed", suspendData: SUSPEND, updatedAt: "2026-12-01T10:00:00Z" } } },
+      { id: "lp-chris", user_id: "chris", lesson_id: "l1", score: null, bookmark_data: { scorm: { lessonStatus: "incomplete", suspendData: "{}" } } },
     ],
     certification_submissions: [],
     certification_pushback_answers: [],
@@ -155,5 +166,51 @@ describe("failedExams and the weekly digest", () => {
   it("drops them once they pass", async () => {
     db.lesson_progress[0].bookmark_data.scorm.lessonStatus = "passed";
     expect((await sendWeeklyDigests(service, NOW)).sent).toBe(0);
+  });
+});
+
+describe("reopenExam", () => {
+  const args = { learnerId: "lo", courseId: "mos100", reopenedBy: "chris", now: new Date("2026-12-13T18:00:00Z") };
+  const saved = () => db.lesson_progress[0].bookmark_data;
+
+  it("gives one more attempt, records who and when, and emails the learner", async () => {
+    const out = await reopenExam(service, { ...args, note: "Review the Ecosystem modules first." });
+    expect(out).toEqual({ ok: true, attempt: 3 });
+    const e = JSON.parse(saved().scorm.suspendData).e;
+    expect(e.n).toBe(1); // under the course's limit of 2 again
+    expect(e.a).toBe(1);
+    expect(e.sc).toBe(74); // the last result is kept
+    expect(JSON.parse(saved().scorm.suspendData).c).toEqual([0, 1]); // and the rest of their progress
+    expect(saved().scorm.lessonStatus).toBe("incomplete");
+    expect(saved().examFailedAt).toBeUndefined();
+    expect(saved().examReopen).toEqual({ at: "2026-12-13T18:00:00.000Z", by: "chris" });
+    expect(sent.emails).toHaveLength(1);
+    expect(sent.emails[0].to).toBe("lo@example.com");
+    expect(sent.emails[0].subject).toBe("MOS-100: another final exam attempt is open");
+    expect(sent.emails[0].text).toContain("Review the Ecosystem modules first.");
+    expect(sent.emails[0].html).toContain("/learn/player/mos100");
+    // No longer listed as stuck.
+    expect(await failedExams(service, ["mos100"])).toEqual([]);
+  });
+
+  it("counts every attempt really taken if they fail again", async () => {
+    await reopenExam(service, args);
+    const s = JSON.parse(saved().scorm.suspendData);
+    const failedAgain = JSON.stringify({ ...s, e: { ...s.e, n: 2, sc: 78 } });
+    expect(extraAttempts(failedAgain)).toBe(1);
+    expect(outcomeText(examOutcome(failedAgain))).toBe("used all 3 final exam attempts without passing (78% on the last one)");
+  });
+
+  it("refuses a learner who isn't out of attempts, or is mid-exam", async () => {
+    expect(await reopenExam(service, { ...args, learnerId: "chris" })).toMatchObject({ ok: false, status: 409 });
+    saved().scorm.suspendData = JSON.stringify({ e: { n: 2, sc: 74 }, x: { t: 1 } });
+    expect(await reopenExam(service, args)).toMatchObject({ ok: false, status: 409 });
+    expect(sent.emails).toHaveLength(0);
+  });
+
+  it("refuses a package it doesn't know how to reopen", async () => {
+    saved().scorm.suspendData = "page=9";
+    expect(await reopenExam(service, args)).toMatchObject({ ok: false, error: "This course's exam can't be reopened from here." });
+    expect(saved().scorm.lessonStatus).toBe("failed");
   });
 });
