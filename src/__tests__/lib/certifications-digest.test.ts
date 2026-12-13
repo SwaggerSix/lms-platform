@@ -49,17 +49,20 @@ describe("scopedTo and digestText", () => {
     toMark: [{ learner: { id: "a", name: "Ann", org: "o1" }, piece: "interpretation memo", days: 4 }],
     ready: [{ id: "b", name: "Bo", org: "o2" }],
     expiring: [{ learner: { id: "c", name: "Cy", org: "o1" }, expiresAt: inDays(12) }],
+    examsFailed: [{ learner: { id: "e", name: "Di", org: "o1" }, course: "MOS-100", outcome: { attempts: 2, score: 74 }, days: 15 }],
   };
   it("shows an org admin only their own learners; a super admin everyone", () => {
     const mine = scopedTo(d, { role: "admin", organization_id: "o1" });
     expect(mine.toMark).toHaveLength(1);
     expect(mine.ready).toHaveLength(0);
     expect(mine.expiring).toHaveLength(1);
+    expect(mine.examsFailed).toHaveLength(1);
     expect(scopedTo(d, { role: "super_admin", organization_id: null }).ready).toHaveLength(1);
   });
   it("writes a plain summary", () => {
     const { subject, body } = digestText("Chris", [d]);
-    expect(subject).toBe("Certifications: 1 to mark, 1 ready to award");
+    expect(subject).toBe("Certifications: 1 to mark, 1 ready to award, 1 out of exam attempts");
+    expect(body).toContain("Out of exam attempts: Di, MOS-100, 74%, waiting 15 days");
     expect(body).toContain("To mark: Ann's interpretation memo, waiting 4 days");
     expect(body).toContain("Ready to award: Bo");
     expect(body).toContain("Expires Nov 28, 2026: Cy");

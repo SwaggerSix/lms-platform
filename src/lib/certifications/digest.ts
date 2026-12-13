@@ -12,7 +12,10 @@
  *   with how long it has waited;
  * - ready to award: every piece passed and the required course(s) finished, but
  *   no current certificate (an expired holder shows here too — Award renews);
- * - expiring within 30 days: so a renewal can be arranged before it lapses.
+ * - expiring within 30 days: so a renewal can be arranged before it lapses;
+ * - out of exam attempts: failed the final exam of a required course and can't
+ *   retake it until someone opens another attempt (exam-fail.ts). Listed every
+ *   week until they pass or it is reopened.
  *
  * Nothing waiting, no email. An org admin hears only about learners in their
  * own organization, as on the Award screen; a super admin about everyone.
@@ -22,6 +25,8 @@ import { sendEmail } from "@/lib/email/sender";
 import { customTemplate } from "@/lib/email/templates";
 import { capstoneFor, latestOf, passDates, type CapstoneConfig } from "./capstone";
 import { submissionsFor, type PushbackRow, type SubmissionRow } from "./capstone-service";
+import { courseShortName } from "./capstone-service";
+import { failedExams, type ExamOutcome } from "./exam-fail";
 import { finishedAll, requiredCourseIds } from "./requirements";
 
 const DAY_MS = 86_400_000;
@@ -75,6 +80,8 @@ export interface CertDigest {
   toMark: { learner: Person; piece: string; days: number }[];
   ready: Person[];
   expiring: { learner: Person; expiresAt: string }[];
+  /** Failed a required course's final exam with no attempt left. */
+  examsFailed: { learner: Person; course: string; outcome: ExamOutcome; days: number | null }[];
 }
 
 /** What is waiting on one certification, whoever is reading. */
@@ -112,7 +119,14 @@ export async function digestFor(
     ready = ready.filter((uid) => finished.has(uid));
   }
 
-  const ids = [...new Set([...marking.map((m) => m.userId), ...ready, ...expiringRows.map((e) => e.user_id)])];
+  const stuck = (await failedExams(service, requiredCourseIds(cert))).filter((f) => !current.has(f.userId));
+  const courseNames = new Map<string, string>();
+  if (stuck.length) {
+    const { data: cs } = await service.from("courses").select("id, title").in("id", [...new Set(stuck.map((f) => f.courseId))]);
+    for (const c of (cs ?? []) as { id: string; title: string }[]) courseNames.set(c.id, courseShortName(c.title) ?? c.title);
+  }
+
+  const ids = [...new Set([...marking.map((m) => m.userId), ...ready, ...expiringRows.map((e) => e.user_id), ...stuck.map((f) => f.userId)])];
   if (ids.length === 0) return null;
   const { data: us } = await service
     .from("users")
@@ -137,6 +151,14 @@ export async function digestFor(
     expiring: expiringRows
       .map((e) => ({ learner: who(e.user_id), expiresAt: e.expires_at }))
       .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt)),
+    examsFailed: stuck
+      .map((f) => ({
+        learner: who(f.userId),
+        course: courseNames.get(f.courseId) ?? "a required course",
+        outcome: f.outcome,
+        days: f.since ? daysWaiting(f.since, now) : null,
+      }))
+      .sort((a, b) => (b.days ?? 0) - (a.days ?? 0)),
   };
 }
 
@@ -149,10 +171,11 @@ export function scopedTo(d: CertDigest, reader: { role: string; organization_id:
     toMark: d.toMark.filter((m) => mine(m.learner)),
     ready: d.ready.filter(mine),
     expiring: d.expiring.filter((e) => mine(e.learner)),
+    examsFailed: d.examsFailed.filter((f) => mine(f.learner)),
   };
 }
 
-const isEmpty = (d: CertDigest) => !d.toMark.length && !d.ready.length && !d.expiring.length;
+const isEmpty = (d: CertDigest) => !d.toMark.length && !d.ready.length && !d.expiring.length && !d.examsFailed.length;
 
 function shortDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -161,9 +184,11 @@ function shortDate(iso: string) {
 export function digestText(firstName: string, digests: CertDigest[]): { subject: string; body: string } {
   const marks = digests.reduce((n, d) => n + d.toMark.length, 0);
   const ready = digests.reduce((n, d) => n + d.ready.length, 0);
+  const stuck = digests.reduce((n, d) => n + d.examsFailed.length, 0);
   const bits = [
     marks ? `${marks} to mark` : "",
     ready ? `${ready} ready to award` : "",
+    stuck ? `${stuck} out of exam attempts` : "",
   ].filter(Boolean);
   const subject = bits.length ? `Certifications: ${bits.join(", ")}` : "Certifications: renewals coming up";
   const sections = digests.map((d) => {
@@ -172,6 +197,11 @@ export function digestText(firstName: string, digests: CertDigest[]): { subject:
       lines.push(`• To mark: ${m.learner.name}'s ${m.piece}, waiting ${m.days === 1 ? "1 day" : `${m.days} days`}`);
     }
     for (const r of d.ready) lines.push(`• Ready to award: ${r.name}`);
+    for (const f of d.examsFailed) {
+      const score = f.outcome.score === null ? "" : `, ${f.outcome.score}%`;
+      const wait = f.days === null ? "" : `, waiting ${f.days === 1 ? "1 day" : `${f.days} days`}`;
+      lines.push(`• Out of exam attempts: ${f.learner.name}, ${f.course}${score}${wait}`);
+    }
     for (const e of d.expiring) lines.push(`• Expires ${shortDate(e.expiresAt)}: ${e.learner.name}`);
     return lines.join("\n");
   });
