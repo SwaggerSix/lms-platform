@@ -213,6 +213,12 @@ function instructorStatus(row: unknown): string | null {
   return v === "available" || v === "not_available" ? v : null;
 }
 
+/** A GEMS score: a positive number, else null (GEMS writes 0 for "not set"). */
+function score(row: unknown, field: string): number | null {
+  const v = getField(row, field);
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null;
+}
+
 /**
  * A GEMS training event. Skipped, with the reason, when the LMS could not
  * hold it at all: no usable code, dates or status. A link to a record the
@@ -283,6 +289,11 @@ export function mapEvent(row: unknown, ctx: MapContext): Mapped {
       gems_instructor_id: instructorGemsId,
       gems_instructor_name: instructor?.name ?? null,
       instructor_status: instructorStatus(row),
+      // Scores (operational, not money): promoted so Past Performance and
+      // the event detail can read them without opening the raw mirror.
+      instructor_score: score(row, "instructorScore"),
+      overall_score: score(row, "overallScore"),
+      score_base: score(row, "scoreBase"),
       program_manager_user_id: programManagerId === null ? null : ctx.programManagerUserIds.get(programManagerId) ?? null,
       deliver_materials_by_email: getField(row, "deliveryByEmail") === true,
       deliver_materials_by_print: getField(row, "deliveryByPrint") === true,

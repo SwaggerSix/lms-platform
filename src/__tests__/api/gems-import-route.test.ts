@@ -77,7 +77,7 @@ describe("GEMS import route", () => {
 
   it("lists earlier runs for a GEMS administrator, and says whether the hourly import is on", async () => {
     signIn("manager", ["gems.admin"], [{ id: "run-1", status: "completed" }]);
-    vi.mocked(findImportSource).mockResolvedValue({ integrationId: "int-1", scheduleEnabled: true });
+    vi.mocked(findImportSource).mockResolvedValue({ integrationId: "int-1", scheduleEnabled: true, financeEnabled: false });
     const body = await (await GET()).json();
     expect(body).toEqual({ runs: [{ id: "run-1", status: "completed" }], last_mirror_run: null, schedule_enabled: true });
   });
