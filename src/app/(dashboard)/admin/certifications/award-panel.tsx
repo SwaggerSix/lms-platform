@@ -554,7 +554,7 @@ export default function AwardPanel({
         {capstone && (
           <label className="flex items-center gap-2 text-sm text-gray-700">
             <input type="checkbox" checked={capstone.notifyMe} onChange={(e) => toggleNotify(e.target.checked)} className="h-4 w-4 rounded border-gray-300" />
-            Email me when a learner hands in work
+            Email me when a learner hands in work or runs out of exam attempts
           </label>
         )}
 

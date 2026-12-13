@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
-import { isUuid, sanitizeRuntimeState, scorePercent } from "@/lib/scorm/package";
+import { isScormFailed, isUuid, sanitizeRuntimeState, scorePercent } from "@/lib/scorm/package";
+import { notifyExamFailed } from "@/lib/certifications/exam-fail";
 
 /**
  * SCORM runtime persistence (resume + score), stored on the learner's
@@ -14,6 +15,10 @@ import { isUuid, sanitizeRuntimeState, scorePercent } from "@/lib/scorm/package"
  * Completion is NOT set here: the player reports it through
  * /api/enrollments/progress so points, badges, course completion and
  * certificates all fire from one place.
+ *
+ * A fail IS noticed here: when the package first reports "failed" (for the
+ * Mosaic courses, the last exam attempt used), the staff who look after the
+ * certification are told (lib/certifications/exam-fail.ts).
  */
 
 const MAX_BODY_BYTES = 200 * 1024;
@@ -47,7 +52,7 @@ async function resolveContext(enrollmentId: string, lessonId: string) {
     return { error: "Lesson not found", status: 404 } as const;
   }
 
-  return { service, profileId: profile.id as string } as const;
+  return { service, profileId: profile.id as string, courseId: enrollment.course_id as string } as const;
 }
 
 export async function GET(request: NextRequest) {
@@ -95,7 +100,7 @@ export async function PUT(request: NextRequest) {
 
   const ctx = await resolveContext(enrollmentId, lessonId);
   if ("error" in ctx) return NextResponse.json({ error: ctx.error }, { status: ctx.status });
-  const { service, profileId } = ctx;
+  const { service, profileId, courseId } = ctx;
 
   const score = scorePercent(state);
   const { data: existing } = await service
@@ -109,7 +114,13 @@ export async function PUT(request: NextRequest) {
     existing?.bookmark_data && typeof existing.bookmark_data === "object" && !Array.isArray(existing.bookmark_data)
       ? (existing.bookmark_data as Record<string, unknown>)
       : {};
-  const bookmark = { ...prevBookmark, scorm: { ...state, updatedAt: new Date().toISOString() } };
+  const now = new Date().toISOString();
+  const failed = isScormFailed(state);
+  // Newly failed: it wasn't on the last save. Later saves of the same fail stay quiet.
+  const newlyFailed = failed && !isScormFailed(sanitizeRuntimeState(prevBookmark.scorm ?? null));
+  const bookmark: Record<string, unknown> = { ...prevBookmark, scorm: { ...state, updatedAt: now } };
+  if (newlyFailed) bookmark.examFailedAt = now;
+  else if (!failed) delete bookmark.examFailedAt;
 
   if (existing) {
     const update: Record<string, unknown> = { bookmark_data: bookmark };
@@ -133,6 +144,12 @@ export async function PUT(request: NextRequest) {
       console.error("SCORM runtime insert error:", error.message);
       return NextResponse.json({ error: "An internal error occurred" }, { status: 500 });
     }
+  }
+
+  if (newlyFailed) {
+    await notifyExamFailed(service, { learnerId: profileId, courseId, suspendData: state.suspendData, score }).catch((e) =>
+      console.error("SCORM exam-failed notice error:", (e as Error).message)
+    );
   }
 
   return NextResponse.json({ ok: true });

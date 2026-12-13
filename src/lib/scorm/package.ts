@@ -398,6 +398,15 @@ export function isScormComplete(state: Pick<ScormRuntimeState, "lessonStatus" | 
   );
 }
 
+/**
+ * Has the package reported a fail? SCORM 1.2 "failed" or 2004 success_status
+ * "failed". The Mosaic player sets it only once the last allowed exam attempt
+ * fails, so for those courses it means "no attempts left".
+ */
+export function isScormFailed(state: Pick<ScormRuntimeState, "lessonStatus" | "successStatus"> | null | undefined): boolean {
+  return !!state && (state.lessonStatus === "failed" || state.successStatus === "failed");
+}
+
 /** Score as a 0–100 percentage, when the package reported one. */
 export function scorePercent(state: Pick<ScormRuntimeState, "scoreRaw" | "scoreMin" | "scoreMax" | "scoreScaled">): number | null {
   let pct: number | null = null;
