@@ -17,6 +17,19 @@ copy of the player's source.
 
 ## Change log
 
+**13 Dec 2026 — no wait or refresher after a second failed exam.** The five
+courses told learners that a second failed final exam meant a 14-day wait
+(7 in MOS-210) and a refresher or remediation task before one more attempt.
+The LMS never enforced or tracked either, and the operator opens extra
+attempts on judgement (Award screen, "Out of exam attempts"). Each course's
+`course-data.js` now says the assessor is told, will be in touch about next
+steps and can open another attempt: `exam.retake` in all five, `examIntro` in
+MOS-100/210/220/230, `practical` in MOS-240. MOS-100's M10 narration and
+captions still say "a fourteen-day wait and a short refresher" (not
+re-recorded), so M10 has a `note` above the video saying that no longer
+applies. The edits were made on the decoded text and re-encoded with each
+file's own key; nothing else in the data changed.
+
 **13 Dec 2026 — extra exam attempts opened from the LMS.** After both final
 exam attempts are used, the course says an instructor will open a final
 attempt. The Award screen can now do that ("Open another attempt",
