@@ -1,6 +1,6 @@
 import { Download, CalendarCheck, CheckCircle2 } from "lucide-react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { PageIntro } from "@/components/ui/page-intro";
 import { StatCard } from "@/components/ui/stat-card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -66,14 +66,20 @@ export default function ProgramDashboard({
         description={description || "Mentorship program report"}
         actions={
           <>
-            <a href={exportHref("xlsx")} className={buttonVariants({ variant: "outline" })}>
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Export to Excel
-            </a>
-            <a href={exportHref("docx")} className={buttonVariants({ variant: "outline" })}>
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Export to Word
-            </a>
+            {/* Button is a client component; its style helper cannot be called
+                from this server component, so the links go through asChild. */}
+            <Button asChild variant="outline">
+              <a href={exportHref("xlsx")}>
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Export to Excel
+              </a>
+            </Button>
+            <Button asChild variant="outline">
+              <a href={exportHref("docx")}>
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Export to Word
+              </a>
+            </Button>
           </>
         }
       />

@@ -229,7 +229,10 @@ export default function ProgramsPanel({
       ) : (
         <ul className="grid gap-4 lg:grid-cols-2">
           {programs.map((p) => {
-            const count = (role: PanelProgramMember["role"]) => p.members.filter((m) => m.role === role).length;
+            const count = (role: PanelProgramMember["role"], one: string, many: string) => {
+              const n = p.members.filter((m) => m.role === role).length;
+              return `${n} ${n === 1 ? one : many}`;
+            };
             return (
               <li key={p.id} className="rounded-xl border border-gray-200 bg-white p-5">
                 <div className="flex items-start justify-between gap-3">
@@ -244,7 +247,8 @@ export default function ProgramsPanel({
                   </Badge>
                 </div>
                 <p className="mt-3 text-sm text-gray-700">
-                  {count("mentor")} mentors, {count("mentee")} mentees, {count("viewer")} report viewers
+                  {count("mentor", "mentor", "mentors")}, {count("mentee", "mentee", "mentees")},{" "}
+                  {count("viewer", "report viewer", "report viewers")}
                 </p>
                 <p className="mt-1 text-xs text-gray-600">
                   Flags a pair after {p.inactivity_days} days without meeting. AI-assisted matching is{" "}
