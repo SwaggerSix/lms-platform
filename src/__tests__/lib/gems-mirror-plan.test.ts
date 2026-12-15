@@ -216,6 +216,42 @@ describe("planEventReads", () => {
     expect(none).toEqual({ recent: [], sweep: [], sweepCursor: null });
   });
 
+  describe("when recent events alone would fill the budget", () => {
+    // Nine recent events (ids 1-9, the higher the newer) and one old one (12).
+    const crowded = existing([
+      ...Array.from({ length: 9 }, (_, i): [string, Partial<ExistingRecord>] => [String(i + 1), { eventDate: `2026-09-0${i + 1}` }]),
+      ["12", { eventDate: "2025-01-01" }],
+    ]);
+
+    it("keeps a third of it for the sweep, so the sweep still moves on", () => {
+      const plan = planEventReads({ ...base, budget: 6, prevCursor: 9, existing: crowded });
+      expect(plan.recent).toEqual(["9", "8", "7", "6"]);
+      expect(plan.sweep).toEqual(["10", "11"]);
+      expect(plan.sweepCursor).toBe(11);
+    });
+
+    it("reads every other id within one cycle of the sweep: unseen ones and the recent events it had no room for", () => {
+      const read = new Set<string>();
+      let cursor: number | null = 9;
+      for (let run = 0; run < 4; run++) {
+        const plan = planEventReads({ ...base, budget: 6, prevCursor: cursor, existing: crowded });
+        plan.sweep.forEach((id) => read.add(id));
+        cursor = plan.sweepCursor;
+      }
+      expect([...read].sort((a, b) => Number(a) - Number(b))).toEqual(["1", "2", "3", "4", "5", "10", "11", "12"]);
+    });
+
+    it("leaves the sweep 50 of the default 150 reads", () => {
+      const many = existing(
+        Array.from({ length: 150 }, (_, i): [string, Partial<ExistingRecord>] => [String(i + 1), { eventDate: "2026-11-21" }])
+      );
+      const plan = planEventReads({ ...base, budget: 150, prevCursor: 150, existing: new Map([...many, ...existing([["500", {}]])]) });
+      expect(plan.recent).toHaveLength(100);
+      expect(plan.sweep).toHaveLength(50);
+      expect(plan.sweepCursor).toBe(200);
+    });
+  });
+
   it("treats a zero or negative budget as no reads", () => {
     const plan = planEventReads({ ...base, budget: -5, existing: existing([["1", { eventDate: "2026-07-01" }]]) });
     expect(plan.recent).toEqual([]);
