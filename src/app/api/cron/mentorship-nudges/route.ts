@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import { notifyMentorshipNudge } from "@/lib/mentorship/notify";
+import { DEFAULT_INACTIVITY_DAYS } from "@/lib/mentorship/program-report";
 
 // Daily cron: for each active mentorship that has gone too long without a
 // completed session, send a nudge to both parties (in-app + email). Honors
 // a cooldown via `mentorship_requests.last_nudge_sent_at` so a quiet pair
 // doesn't get pinged every day.
 
-const INACTIVITY_DAYS = 21; // nudge after this many days of no contact
+// Nudge after this many days of no contact. A match in a program uses the
+// program's own threshold, so the reminder and the program report's "not
+// meeting" flag agree.
+const INACTIVITY_DAYS = DEFAULT_INACTIVITY_DAYS;
 const COOLDOWN_DAYS = 14;   // don't re-nudge a pair within this window
 
 export async function GET(request: NextRequest) {
@@ -26,17 +30,19 @@ async function handler(request: NextRequest) {
 
   const service = createServiceClient();
   const now = Date.now();
-  const inactivityCutoff = new Date(now - INACTIVITY_DAYS * 86_400_000).toISOString();
   const cooldownCutoff = new Date(now - COOLDOWN_DAYS * 86_400_000).toISOString();
 
-  // Candidate pairs: active mentorships, paired before the inactivity window,
-  // not nudged within the cooldown.
+  // Candidate pairs: active mentorships not nudged within the cooldown. How
+  // long each has gone without contact is checked per pair below, against
+  // its own threshold.
   const { data: candidates, error } = await service
     .from("mentorship_requests")
-    .select("id, mentee_id, mentor_id, matched_at, last_nudge_sent_at")
+    .select(
+      "id, mentee_id, mentor_id, matched_at, last_nudge_sent_at, program:mentorship_programs(inactivity_days)"
+    )
     .eq("status", "active")
     .not("mentor_id", "is", null)
-    .lte("matched_at", inactivityCutoff)
+    .not("matched_at", "is", null)
     .or(`last_nudge_sent_at.is.null,last_nudge_sent_at.lte.${cooldownCutoff}`);
 
   if (error) {
@@ -68,7 +74,11 @@ async function handler(request: NextRequest) {
       if (!lastActivity) continue;
 
       const daysSinceContact = Math.floor((now - lastActivity.getTime()) / 86_400_000);
-      if (daysSinceContact < INACTIVITY_DAYS) continue;
+      const program = (Array.isArray(c.program) ? c.program[0] : c.program) as
+        | { inactivity_days: number | null }
+        | null
+        | undefined;
+      if (daysSinceContact < (program?.inactivity_days ?? INACTIVITY_DAYS)) continue;
 
       // Skip if a session is already on the books in the future — they don't
       // need a nudge, they need to keep that appointment.

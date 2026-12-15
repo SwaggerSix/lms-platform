@@ -66,7 +66,7 @@ export default function MentorshipDetailClient({
   const [goalTarget, setGoalTarget] = useState("");
   const [goalSaving, setGoalSaving] = useState(false);
   const [goalError, setGoalError] = useState<string | null>(null);
-  const canEditGoals = status !== "completed" && status !== "cancelled";
+  const canEditGoals = !["completed", "cancelled", "terminated"].includes(status);
 
   function resetGoalForm() {
     setGoalAddOpen(false);
@@ -155,6 +155,8 @@ export default function MentorshipDetailClient({
     pending: "bg-yellow-100 text-yellow-700 border-yellow-200",
     matched: "bg-blue-100 text-blue-700 border-blue-200",
     active: "bg-green-100 text-green-700 border-green-200",
+    inactive: "bg-amber-100 text-amber-800 border-amber-200",
+    terminated: "bg-red-100 text-red-700 border-red-200",
     completed: "bg-gray-100 text-gray-600 border-gray-200",
     cancelled: "bg-red-100 text-red-700 border-red-200",
   };
@@ -397,6 +399,17 @@ export default function MentorshipDetailClient({
             </span>
           </div>
         </div>
+
+        {(status === "inactive" || status === "terminated") && (
+          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <p className="font-medium">
+              {status === "inactive"
+                ? "This mentorship is paused by the program team."
+                : "This mentorship was ended early by the program team."}
+            </p>
+            {request.status_reason && <p className="mt-1">{request.status_reason}</p>}
+          </div>
+        )}
 
         {/* Goals */}
         {request.goals && (

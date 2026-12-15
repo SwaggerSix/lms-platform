@@ -2,6 +2,8 @@ import { authorize } from "@/lib/auth/authorize";
 import { createServiceClient } from "@/lib/supabase/service";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyMentorshipMatch } from "@/lib/mentorship/notify";
+import { OPEN_MATCH_STATUSES } from "@/lib/mentorship/program-report";
+import { getProgramAccess, withinActorTenant } from "@/lib/mentorship/program-access";
 
 // Admin/manager direct assignment of a mentor to a mentee. Creates an active
 // mentorship_request linking the two and bumps the mentor's mentee count.
@@ -25,6 +27,9 @@ export async function POST(request: NextRequest) {
       ? body.mentorship_type
       : "traditional";
 
+  // Optional: the program this match is reported under.
+  const programId = typeof body.program_id === "string" && body.program_id ? body.program_id : null;
+
   if (!menteeId || !mentorId) {
     return NextResponse.json({ error: "Both a mentee and a mentor are required" }, { status: 400 });
   }
@@ -34,12 +39,21 @@ export async function POST(request: NextRequest) {
 
   const service = createServiceClient();
 
+  // Both people must be inside the assigner's own tenant.
+  if (!(await withinActorTenant(auth.user, [menteeId, mentorId]))) {
+    return NextResponse.json({ error: "Both people must belong to your organization" }, { status: 403 });
+  }
+
+  if (programId && (await getProgramAccess(programId, auth.user)) !== "manage") {
+    return NextResponse.json({ error: "Program not found" }, { status: 404 });
+  }
+
   // The mentee must not already have an open mentorship.
   const { data: existing } = await service
     .from("mentorship_requests")
     .select("id")
     .eq("mentee_id", menteeId)
-    .in("status", ["pending", "matched", "active"])
+    .in("status", OPEN_MATCH_STATUSES)
     .limit(1);
 
   if (existing && existing.length > 0) {
@@ -75,6 +89,7 @@ export async function POST(request: NextRequest) {
       goals,
       preferred_areas: preferredAreas,
       mentorship_type: mentorshipType,
+      program_id: programId,
       status: "active",
       matched_at: new Date().toISOString(),
     })

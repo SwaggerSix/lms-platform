@@ -698,8 +698,48 @@ export const createMentorshipRequestSchema = z.object({
   mentorship_type: z.enum(["traditional", "reverse", "peer"]).optional(),
 });
 
-export const updateMentorshipRequestSchema = z.object({
-  status: z.enum(["matched", "active", "completed", "cancelled"]),
+export const updateMentorshipRequestSchema = z
+  .object({
+    status: z.enum(["matched", "active", "inactive", "terminated", "completed", "cancelled"]).optional(),
+    // Why a match was paused or ended early. Shown on the program report.
+    reason: z.string().trim().max(500).optional(),
+    // Staff only: the program this match is reported under (null takes it out).
+    program_id: z.string().uuid().nullable().optional(),
+  })
+  .refine((v) => v.status !== undefined || v.program_id !== undefined, {
+    message: "Send a status or a program",
+  });
+
+// Mentorship - Program
+const programDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use the format YYYY-MM-DD");
+
+const mentorshipProgramFields = {
+  name: z.string().trim().min(1).max(200),
+  sponsor: z.string().trim().max(200).nullable().optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  start_date: programDate.nullable().optional(),
+  end_date: programDate.nullable().optional(),
+  status: z.enum(["draft", "active", "closed"]).optional(),
+  inactivity_days: z.number().int().min(1).max(365).optional(),
+  ai_matching_enabled: z.boolean().optional(),
+};
+
+const programDatesInOrder = (v: { start_date?: string | null; end_date?: string | null }) =>
+  !v.start_date || !v.end_date || v.end_date >= v.start_date;
+
+export const createMentorshipProgramSchema = z
+  // tenant_id is honored only for platform-wide staff; a client's admin
+  // always creates programs in their own tenant.
+  .object({ ...mentorshipProgramFields, tenant_id: z.string().uuid().nullable().optional() })
+  .refine(programDatesInOrder, { message: "The end date is before the start date", path: ["end_date"] });
+
+export const updateMentorshipProgramSchema = z
+  .object({ ...mentorshipProgramFields, name: mentorshipProgramFields.name.optional() })
+  .refine(programDatesInOrder, { message: "The end date is before the start date", path: ["end_date"] });
+
+export const mentorshipProgramMemberSchema = z.object({
+  user_id: z.string().uuid(),
+  role: z.enum(["mentor", "mentee", "viewer"]),
 });
 
 // Mentorship - Session
