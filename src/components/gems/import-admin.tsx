@@ -57,7 +57,8 @@ interface Overview {
   schedule_enabled: boolean | null;
 }
 
-const RECORD_TYPES: Array<{ key: string; label: string }> = [
+/** The imported record types, in the order they are imported. Shared with the Compare screen. */
+export const RECORD_TYPES: Array<{ key: string; label: string }> = [
   { key: "division", label: "Divisions" },
   { key: "customer", label: "Customers" },
   { key: "customer_division", label: "Customer divisions" },

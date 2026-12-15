@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const push = vi.fn();
@@ -16,6 +16,7 @@ import AccessAdmin from "@/components/gems/access-admin";
 import ImportAdmin from "@/components/gems/import-admin";
 import EventsCalendar from "@/components/gems/events-calendar";
 import MatchingAdmin from "@/components/gems/matching-admin";
+import ComparisonAdmin from "@/components/gems/comparison-admin";
 
 // The GEMS screens against a stand-in API: what they show, what they hide
 // from someone who may only read, and exactly what they send. All data is
@@ -699,5 +700,113 @@ describe("import screen", () => {
     await user.click(within(dialog).getByRole("button", { name: "Run import" }));
     await waitFor(() => expect(sent).toEqual([{ method: "POST", url: "/api/gems/import", body: { dry_run: false } }]));
     expect(await screen.findByText("This run")).toBeInTheDocument();
+  });
+});
+
+describe("compare screen", () => {
+  const counts = (over: Record<string, number> = {}) => ({
+    in_gems: 3, in_both: 3, same: 3, differ: 0, to_import: 0, refused: 0, gone: 0, made_in_lms: 0, ...over,
+  });
+  const run = (startedAt: string) => ({ started_at: startedAt, completed_at: null, status: "completed" });
+  const COMPARISON = {
+    compared_at: "2031-01-10T13:00:00Z",
+    status: "completed",
+    values_shown: true,
+    types: {
+      division: counts(), customer: counts({ same: 2, differ: 1 }), customer_division: counts({ in_gems: 4, refused: 1 }),
+      location: counts(), contact: counts(),
+      event: counts({ in_gems: 14, in_both: 12, same: 11, differ: 1, to_import: 1, refused: 1, made_in_lms: 2 }),
+    },
+    differences: [
+      { target: "customer", record_id: "c-1", label: "Customer (GEMS id 1)", column: "city", kind: "lms", link: false, gems: "Exampleton", lms: "Newtown" },
+      { target: "customer", record_id: "c-1", label: "Customer (GEMS id 1)", column: "email", kind: "waiting", link: false, gems: "office@example.test", lms: null },
+      { target: "event", record_id: EVENT, label: "Event 2031-004", column: "training_location_id", kind: "both", link: true, gems: null, lms: null },
+    ],
+    differences_not_listed: 0,
+    freshness: {
+      last_mirror_run: run("2031-01-10T12:45:00Z"), last_import_run: run("2031-01-10T12:55:00Z"),
+      oldest_event_read_at: "2031-01-02T09:45:00Z", catch_up_position: 400, catch_up_stalled: false,
+    },
+  };
+  const show = (over: Record<string, unknown> = {}) => {
+    const sent = api({ "/api/gems/me": { permissions: ["gems.admin"] }, "/api/gems/comparison": { ...COMPARISON, ...over } });
+    render(<ComparisonAdmin />);
+    return sent;
+  };
+  const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((c) => c.textContent);
+
+  it("counts each record type: in GEMS, in both, agreeing, differing, and in one system only", async () => {
+    show();
+    const events = await screen.findByRole("row", { name: /Training events/ });
+    expect(cells(events)).toEqual(["Training events", "14", "12", "11", "1", "1", "1", "0", "2"]);
+    expect(cells(screen.getByRole("row", { name: /Customer divisions/ }))).toEqual(["Customer divisions", "4", "3", "3", "0", "0", "1", "0", "0"]);
+    expect(screen.getByText("The copy is being kept up to date.")).toBeInTheDocument();
+    expect(screen.getByText("Moving, at GEMS event id 400")).toBeInTheDocument();
+  });
+
+  it("lists each differing field with both values and what the import does about it", async () => {
+    show();
+    const rows = within(await screen.findByRole("region", { name: "Differing fields" })).getAllByRole("row").slice(1);
+    expect(rows.map(cells)).toEqual([
+      ["Customer (GEMS id 1)", "city", "Exampleton", "Newtown", "Changed in the LMS. It stays as it is."],
+      ["Customer (GEMS id 1)", "email", "office@example.test", "(empty)", "Changed in GEMS. The next import copies it to the LMS, unless the record is a locked event."],
+      // A link's two ids say nothing to a reader, and are not sent.
+      ["Event 2031-004", "training location", "Each system links this to a different record.", "Changed in both. The LMS value is kept."],
+    ]);
+    expect(screen.getByRole("link", { name: "Event 2031-004" })).toHaveAttribute("href", `/gems/events/${EVENT}`);
+  });
+
+  it("names differing fields without their values for someone who may not open GEMS records", async () => {
+    const hidden = COMPARISON.differences.map((d) => ({ ...d, gems: null, lms: null }));
+    show({ values_shown: false, differences: hidden });
+    const rows = within(await screen.findByRole("region", { name: "Differing fields" })).getAllByRole("row").slice(1);
+    expect(rows.map(cells).map((c) => c.slice(0, 3))).toEqual([
+      ["Customer (GEMS id 1)", "city", "Not shown."],
+      ["Customer (GEMS id 1)", "email", "Not shown."],
+      ["Event 2031-004", "training location", "Each system links this to a different record."],
+    ]);
+    expect(screen.getByText(/shown only to someone who may also open GEMS records/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Access" })).toHaveAttribute("href", "/gems/access");
+  });
+
+  it("says so when every record agrees, and how many differing fields are not listed", async () => {
+    show({ differences: [] });
+    expect(await screen.findByText(/agrees with GEMS on every imported field/)).toBeInTheDocument();
+    cleanup();
+
+    show({ differences_not_listed: 12 });
+    expect(await screen.findByText("12 more differing fields are not listed.")).toBeInTheDocument();
+  });
+
+  it("warns when the copy of GEMS is not being kept up to date", async () => {
+    show({ freshness: { ...COMPARISON.freshness, catch_up_position: 9111, catch_up_stalled: true } });
+    expect(await screen.findByText("Stopped, at GEMS event id 9111")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Needs attention" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "The catch-up through past events has stopped at GEMS event id 9111. Past events after it are not being read.",
+    ]);
+    expect(screen.queryByText("The copy is being kept up to date.")).not.toBeInTheDocument();
+  });
+
+  it("says when the comparison ran out of time, so short counts are not read as agreement", async () => {
+    show({ status: "partial" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/ran out of time/);
+  });
+
+  it("shows why when the comparison fails, and writes nothing either way", async () => {
+    const sent = api({ "/api/gems/me": { permissions: ["gems.admin"] } });
+    render(<ComparisonAdmin />);
+    expect(await screen.findByText("Could not compare GEMS and the LMS")).toBeInTheDocument();
+    expect(screen.getByText("Not found")).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it("compares again on request", async () => {
+    show();
+    const user = userEvent.setup();
+    await screen.findByRole("row", { name: /Training events/ });
+    const asked = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === "/api/gems/comparison").length;
+    expect(asked()).toBe(1);
+    await user.click(screen.getByRole("button", { name: "Compare again" }));
+    await waitFor(() => expect(asked()).toBe(2));
   });
 });
