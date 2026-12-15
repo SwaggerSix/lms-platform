@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { validateBody, createMentorshipRequestSchema } from "@/lib/validations";
 import { rateLimit } from "@/lib/rate-limit";
 import { notifyMentorshipMatch } from "@/lib/mentorship/notify";
+import { resolveMenteeProgram } from "@/lib/mentorship/program-access";
+import { OPEN_MATCH_STATUSES } from "@/lib/mentorship/program-report";
 
 export async function GET(request: NextRequest) {
   const auth = await authorize();
@@ -67,7 +69,7 @@ export async function POST(request: NextRequest) {
     .from("mentorship_requests")
     .select("id")
     .eq("mentee_id", auth.user.id)
-    .in("status", ["pending", "matched", "active"])
+    .in("status", OPEN_MATCH_STATUSES)
     .limit(1);
 
   if (existing && existing.length > 0) {
@@ -82,6 +84,9 @@ export async function POST(request: NextRequest) {
     goals: validation.data.goals,
     preferred_areas: validation.data.preferred_areas,
     mentorship_type: validation.data.mentorship_type ?? "traditional",
+    // A mentee enrolled on one active program has their request reported
+    // under it. Anyone else's stays outside any program until staff place it.
+    program_id: (await resolveMenteeProgram(auth.user.id))?.id ?? null,
   };
 
   // If a specific mentor was requested

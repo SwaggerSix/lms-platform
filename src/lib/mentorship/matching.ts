@@ -1,5 +1,6 @@
 import { createServiceClient } from "@/lib/supabase/service";
 import { getAI } from "@/lib/ai/openai";
+import { resolveMenteeProgram } from "./program-access";
 
 export interface MentorMatch {
   mentorId: string;
@@ -108,7 +109,7 @@ export async function findBestMentors(
     service.from("user_skills").select("skill:skills!user_skills_skill_id_fkey(name)").eq("user_id", menteeId),
     service
       .from("mentorship_requests")
-      .select("goals, preferred_areas")
+      .select("goals, preferred_areas, program_id")
       .eq("mentee_id", menteeId)
       .eq("status", "pending")
       .order("created_at", { ascending: false })
@@ -125,6 +126,22 @@ export async function findBestMentors(
     ? latestRequest.preferred_areas
     : [];
 
+  // A mentee in a program is matched inside it: only that program's mentors
+  // are candidates, and the AI step runs only if the program allows it (it
+  // sends the mentee's goals and each mentor's bio to an outside service).
+  const program = await menteeProgram(menteeId, latestRequest?.program_id ?? null);
+  let programMentorIds: Set<string> | null = null;
+  if (program) {
+    const { data: programMentors } = await service
+      .from("mentorship_program_members")
+      .select("user_id")
+      .eq("program_id", program.id)
+      .eq("role", "mentor");
+    programMentorIds = new Set((programMentors ?? []).map((m: { user_id: string }) => m.user_id));
+    if (programMentorIds.size === 0) return [];
+  }
+  const aiAllowed = program ? program.ai_matching_enabled : true;
+
   // Get all active mentor profiles with capacity
   const { data: mentors } = await service
     .from("mentor_profiles")
@@ -139,7 +156,9 @@ export async function findBestMentors(
   // Score each mentor
   const scored: MentorMatch[] = mentors
     .filter(
-      (m: any) => m.current_mentee_count < m.max_mentees
+      (m: any) =>
+        m.current_mentee_count < m.max_mentees &&
+        (!programMentorIds || programMentorIds.has(m.user_id))
     )
     .map((m: any) => {
       const expertiseAreas = Array.isArray(m.expertise_areas)
@@ -212,7 +231,7 @@ export async function findBestMentors(
   // If we have goals and enough mentors, use AI to refine top candidates
   const topCandidates = scored.slice(0, Math.min(limit * 2, scored.length));
 
-  if (menteeGoals && topCandidates.length > 0) {
+  if (aiAllowed && menteeGoals && topCandidates.length > 0) {
     try {
       const aiRefined = await refineWithAI(
         { goals: menteeGoals, preferredAreas, skills: menteeSkills },
@@ -225,6 +244,26 @@ export async function findBestMentors(
   }
 
   return topCandidates.slice(0, limit);
+}
+
+/**
+ * The program a mentee is being matched in: the one on their pending request,
+ * else the one active program they are enrolled on as a mentee.
+ */
+async function menteeProgram(
+  menteeId: string,
+  requestProgramId: string | null
+): Promise<{ id: string; ai_matching_enabled: boolean } | null> {
+  if (!requestProgramId) return resolveMenteeProgram(menteeId);
+  const { data } = await createServiceClient()
+    .from("mentorship_programs")
+    .select("id, ai_matching_enabled")
+    .eq("id", requestProgramId)
+    .maybeSingle();
+  // Fail closed: a program that cannot be read gets no AI step.
+  return data
+    ? { id: data.id, ai_matching_enabled: !!data.ai_matching_enabled }
+    : { id: requestProgramId, ai_matching_enabled: false };
 }
 
 /**

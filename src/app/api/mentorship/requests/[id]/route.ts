@@ -3,6 +3,9 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { NextRequest, NextResponse } from "next/server";
 import { validateBody, updateMentorshipRequestSchema } from "@/lib/validations";
 import { awardMentorBadges } from "@/lib/mentorship/badges";
+import { logAudit } from "@/lib/audit";
+import { getProgramAccess, isProgramStaff, withinActorTenant } from "@/lib/mentorship/program-access";
+import { canTransition, capacityDelta, STAFF_ONLY_STATUSES } from "@/lib/mentorship/program-report";
 
 export async function PUT(
   request: NextRequest,
@@ -38,30 +41,56 @@ export async function PUT(
     return NextResponse.json({ error: "Request not found" }, { status: 404 });
   }
 
-  // Only mentee, mentor, or admin can update
+  // Only the mentee, the mentor, or program staff can update
   const isParticipant =
     existing.mentee_id === auth.user.id || existing.mentor_id === auth.user.id;
-  const isAdmin = auth.user.role === "admin";
+  // Staff act only on matches inside their own tenant.
+  const isStaff =
+    isProgramStaff(auth.user.role) &&
+    (await withinActorTenant(auth.user, [existing.mentee_id, existing.mentor_id]));
 
-  if (!isParticipant && !isAdmin) {
+  if (!isParticipant && !isStaff) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const updates: any = { status: validation.data.status };
+  const { status: nextStatus, reason, program_id: programId } = validation.data;
+  const updates: Record<string, unknown> = {};
 
-  // Handle status transitions
-  if (validation.data.status === "active" && existing.status === "matched") {
-    // Mentor accepts - increment mentee count
-    await service
-      .from("mentor_profiles")
-      .update({ current_mentee_count: ((existing as Record<string, unknown>).current_mentee_count as number || 0) + 1 })
-      .eq("user_id", existing.mentor_id);
+  if (programId !== undefined) {
+    if (!isStaff) {
+      return NextResponse.json({ error: "Only program staff can change a match's program" }, { status: 403 });
+    }
+    if (programId !== null && (await getProgramAccess(programId, auth.user)) !== "manage") {
+      return NextResponse.json({ error: "Program not found" }, { status: 404 });
+    }
+    updates.program_id = programId;
   }
 
-  if (validation.data.status === "completed") {
-    updates.completed_at = new Date().toISOString();
-    // Decrement mentee count
-    if (existing.mentor_id) {
+  if (nextStatus !== undefined && nextStatus !== existing.status) {
+    if (!canTransition(existing.status, nextStatus)) {
+      return NextResponse.json(
+        { error: `A ${existing.status} mentorship cannot be changed to ${nextStatus}` },
+        { status: 409 }
+      );
+    }
+    // Pausing a pair or ending it early is a program decision, and so is
+    // bringing a paused pair back.
+    const staffOnly =
+      (STAFF_ONLY_STATUSES as string[]).includes(nextStatus) || existing.status === "inactive";
+    if (staffOnly && !isStaff) {
+      return NextResponse.json({ error: "Only program staff can make this change" }, { status: 403 });
+    }
+
+    updates.status = nextStatus;
+    updates.status_changed_at = new Date().toISOString();
+    updates.status_changed_by = auth.user.id;
+    updates.status_reason = reason || null;
+    if (nextStatus === "completed") updates.completed_at = updates.status_changed_at;
+
+    // Keep the mentor's count of current mentees in step: a pair holds a
+    // place while it is active or paused.
+    const delta = capacityDelta(existing.status, nextStatus);
+    if (delta !== 0 && existing.mentor_id) {
       const { data: profile } = await service
         .from("mentor_profiles")
         .select("current_mentee_count")
@@ -72,31 +101,15 @@ export async function PUT(
         await service
           .from("mentor_profiles")
           .update({
-            current_mentee_count: Math.max(0, (profile.current_mentee_count ?? 1) - 1),
+            current_mentee_count: Math.max(0, (profile.current_mentee_count ?? 0) + delta),
           })
           .eq("user_id", existing.mentor_id);
       }
     }
   }
 
-  if (validation.data.status === "cancelled") {
-    // Decrement if was active
-    if (existing.status === "active" && existing.mentor_id) {
-      const { data: profile } = await service
-        .from("mentor_profiles")
-        .select("current_mentee_count")
-        .eq("user_id", existing.mentor_id)
-        .single();
-
-      if (profile) {
-        await service
-          .from("mentor_profiles")
-          .update({
-            current_mentee_count: Math.max(0, (profile.current_mentee_count ?? 1) - 1),
-          })
-          .eq("user_id", existing.mentor_id);
-      }
-    }
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json(existing);
   }
 
   const { data, error } = await service
@@ -113,8 +126,19 @@ export async function PUT(
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 
+  if (updates.status) {
+    logAudit({
+      userId: auth.user.id,
+      action: "mentorship_request.status",
+      entityType: "mentorship_request",
+      entityId: id,
+      oldValues: { status: existing.status },
+      newValues: { status: updates.status, reason: updates.status_reason },
+    });
+  }
+
   // When a mentorship completes, check the mentor for any newly-earned badges.
-  if (validation.data.status === "completed" && existing.mentor_id) {
+  if (updates.status === "completed" && existing.mentor_id) {
     await awardMentorBadges(existing.mentor_id);
   }
 
@@ -142,13 +166,15 @@ export async function DELETE(
     return NextResponse.json({ error: "Request not found" }, { status: 404 });
   }
 
-  if (existing.mentee_id !== auth.user.id && auth.user.role !== "admin") {
+  const staffMayDelete =
+    isProgramStaff(auth.user.role) && (await withinActorTenant(auth.user, [existing.mentee_id]));
+  if (existing.mentee_id !== auth.user.id && !staffMayDelete) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  if (existing.status === "active") {
+  if (existing.status === "active" || existing.status === "inactive") {
     return NextResponse.json(
-      { error: "Cannot delete an active mentorship. Cancel it first." },
+      { error: "Cannot delete an active or paused mentorship. Cancel it first." },
       { status: 400 }
     );
   }

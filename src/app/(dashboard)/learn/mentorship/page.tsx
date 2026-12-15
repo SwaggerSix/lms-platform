@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import MentorshipClient from "./mentorship-client";
+import { listViewerPrograms } from "@/lib/mentorship/program-access";
 
 export const metadata: Metadata = {
   title: "Mentorship | LMS Platform",
@@ -56,6 +57,7 @@ export default async function MentorshipPage() {
       mentors={mentors ?? []}
       myRequests={myRequests ?? []}
       myProfile={myProfile}
+      viewerPrograms={await listViewerPrograms(dbUser.id)}
     />
   );
 }

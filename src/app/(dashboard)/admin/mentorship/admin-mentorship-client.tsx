@@ -6,6 +6,9 @@ import { ClipboardList, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import DataTable, { type DataTableColumn } from "@/components/ui/data-table";
+import ProgramsPanel, { type PanelProgram } from "@/components/mentorship/programs-panel";
+import MatchStatusActions from "@/components/mentorship/match-status-actions";
+import { MATCH_STATUS_LABELS, type MatchStatus } from "@/lib/mentorship/program-report";
 
 interface Stats {
   totalMentors: number;
@@ -14,6 +17,7 @@ interface Stats {
   totalRequests: number;
   pendingRequests: number;
   activeRequests: number;
+  inactiveRequests: number;
   completedRequests: number;
   totalSessions: number;
   completedSessions: number;
@@ -37,6 +41,9 @@ interface AdminMentorshipClientProps {
   mentors: any[];
   users: any[];
   circles: any[];
+  programs: PanelProgram[];
+  /** Admins and super admins: programs, and pausing or ending a match. */
+  canManagePrograms: boolean;
 }
 
 export default function AdminMentorshipClient({
@@ -46,6 +53,8 @@ export default function AdminMentorshipClient({
   mentors,
   users,
   circles: initialCircles,
+  programs,
+  canManagePrograms,
 }: AdminMentorshipClientProps) {
   const router = useRouter();
   const [filter, setFilter] = useState<string>("all");
@@ -57,6 +66,8 @@ export default function AdminMentorshipClient({
   const [assignMentorId, setAssignMentorId] = useState("");
   const [assignMenteeId, setAssignMenteeId] = useState("");
   const [assignGoals, setAssignGoals] = useState("");
+  const [assignProgramId, setAssignProgramId] = useState("");
+  const [movingId, setMovingId] = useState<string | null>(null);
   const [assignType, setAssignType] = useState<"traditional" | "reverse" | "peer">("traditional");
   const [assigning, setAssigning] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
@@ -171,7 +182,30 @@ export default function AdminMentorshipClient({
     setAssignMentorId("");
     setAssignMenteeId("");
     setAssignGoals("");
+    setAssignProgramId("");
     setAssignError(null);
+  }
+
+  // Put an existing match under a program (or take it out), so it shows on
+  // that program's report.
+  async function setMatchProgram(requestId: string, programId: string) {
+    setMovingId(requestId);
+    try {
+      const res = await fetch(`/api/mentorship/requests/${requestId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ program_id: programId || null }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to change the program");
+      }
+      router.refresh();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setMovingId(null);
+    }
   }
 
   async function submitAssign() {
@@ -190,6 +224,7 @@ export default function AdminMentorshipClient({
           mentee_id: assignMenteeId,
           goals: assignGoals,
           mentorship_type: assignType,
+          program_id: assignProgramId || undefined,
         }),
       });
       if (!res.ok) {
@@ -234,9 +269,12 @@ export default function AdminMentorshipClient({
     pending: "bg-yellow-100 text-yellow-700",
     matched: "bg-blue-100 text-blue-700",
     active: "bg-green-100 text-green-700",
+    inactive: "bg-amber-100 text-amber-800",
+    terminated: "bg-red-100 text-red-700",
     completed: "bg-gray-100 text-gray-600",
     cancelled: "bg-red-100 text-red-700",
   };
+  const statusLabel = (status: string) => MATCH_STATUS_LABELS[status as MatchStatus] ?? status;
 
   const mentorColumns: DataTableColumn<any>[] = [
     {
@@ -376,10 +414,34 @@ export default function AdminMentorshipClient({
             statusColors[req.status] ?? "bg-gray-100 text-gray-600"
           }`}
         >
-          {req.status}
+          {statusLabel(req.status)}
         </span>
       ),
     },
+    ...(canManagePrograms && programs.length > 0
+      ? [
+          {
+            key: "program",
+            header: "Program",
+            render: (req: any) => (
+              <select
+                value={req.program_id ?? ""}
+                onChange={(e) => setMatchProgram(req.id, e.target.value)}
+                disabled={movingId === req.id}
+                aria-label={`Program for ${userName(req.mentee)}`}
+                className="max-w-[11rem] rounded-lg border border-gray-300 px-2 py-1 text-xs focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
+              >
+                <option value="">None</option>
+                {programs.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            ),
+          } as DataTableColumn<any>,
+        ]
+      : []),
     {
       key: "score",
       header: "Match Score",
@@ -410,11 +472,27 @@ export default function AdminMentorshipClient({
         <span className="text-xs text-gray-500">{new Date(req.created_at).toLocaleDateString()}</span>
       ),
     },
+    ...(canManagePrograms
+      ? [
+          {
+            key: "actions",
+            header: "Actions",
+            className: "text-right",
+            render: (req: any) => (
+              <MatchStatusActions
+                matchId={req.id}
+                status={req.status}
+                pairLabel={`${userName(req.mentee)} and ${req.mentor ? userName(req.mentor) : "no mentor yet"}`}
+              />
+            ),
+          } as DataTableColumn<any>,
+        ]
+      : []),
   ];
 
   const statCards = [
     { label: "Active Mentors", value: stats.activeMentors, sub: `${stats.availableMentors} available`, color: "bg-primary-50 text-primary-700" },
-    { label: "Active Mentorships", value: stats.activeRequests, sub: `${stats.pendingRequests} pending`, color: "bg-green-50 text-green-700" },
+    { label: "Active Mentorships", value: stats.activeRequests, sub: `${stats.pendingRequests} pending, ${stats.inactiveRequests} paused`, color: "bg-green-50 text-green-700" },
     { label: "Total Sessions", value: stats.totalSessions, sub: `${stats.completedSessions} completed`, color: "bg-blue-50 text-blue-700" },
     { label: "Avg Rating", value: stats.avgRating, sub: `${stats.totalActiveMentees} active mentees`, color: "bg-amber-50 text-amber-700" },
     { label: "Completed", value: stats.completedRequests, sub: `of ${stats.totalRequests} total`, color: "bg-purple-50 text-purple-700" },
@@ -509,6 +587,26 @@ export default function AdminMentorshipClient({
               </div>
 
               <div>
+                {canManagePrograms && programs.length > 0 && (
+                  <div className="mb-3">
+                    <label htmlFor="assign-program" className="block text-sm font-medium text-gray-700 mb-1">
+                      Program (optional)
+                    </label>
+                    <select
+                      id="assign-program"
+                      value={assignProgramId}
+                      onChange={(e) => setAssignProgramId(e.target.value)}
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
+                    >
+                      <option value="">No program</option>
+                      {programs.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <label className="block text-sm font-medium text-gray-700 mb-1">Mentorship type</label>
                 <select
                   value={assignType}
@@ -548,6 +646,8 @@ export default function AdminMentorshipClient({
           </div>
         ))}
       </div>
+
+      {canManagePrograms && <ProgramsPanel programs={programs} users={users} />}
 
       {/* Program Outcomes */}
       <div className="mb-8">
@@ -811,7 +911,7 @@ export default function AdminMentorshipClient({
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-gray-900">All Mentorship Requests</h2>
           <div className="flex gap-1">
-            {["all", "pending", "matched", "active", "completed", "cancelled"].map((s) => (
+            {["all", "pending", "matched", "active", "inactive", "terminated", "completed", "cancelled"].map((s) => (
               <button
                 key={s}
                 onClick={() => setFilter(s)}
@@ -822,7 +922,7 @@ export default function AdminMentorshipClient({
                     : "text-gray-500 hover:bg-gray-100"
                 }`}
               >
-                {s === "all" ? "All" : s.charAt(0).toUpperCase() + s.slice(1)}
+                {s === "all" ? "All" : statusLabel(s)}
               </button>
             ))}
           </div>

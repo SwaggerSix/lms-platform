@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useEffect } from "react";
 import MentorCard from "@/components/mentorship/mentor-card";
 import { Avatar } from "@/components/ui/avatar";
@@ -16,6 +17,8 @@ interface MentorshipClientProps {
   mentors: any[];
   myRequests: any[];
   myProfile: any | null;
+  /** Programs this person may view the report of (a sponsor's point of contact). */
+  viewerPrograms: Array<{ id: string; name: string; sponsor: string | null }>;
 }
 
 export default function MentorshipClient({
@@ -24,6 +27,7 @@ export default function MentorshipClient({
   mentors,
   myRequests,
   myProfile,
+  viewerPrograms,
 }: MentorshipClientProps) {
   const [activeTab, setActiveTab] = useState<"browse" | "matches" | "requests" | "profile">("browse");
   const [isRequesting, setIsRequesting] = useState(false);
@@ -209,6 +213,8 @@ export default function MentorshipClient({
     pending: "bg-yellow-100 text-yellow-700",
     matched: "bg-blue-100 text-blue-700",
     active: "bg-green-100 text-green-700",
+    inactive: "bg-amber-100 text-amber-800",
+    terminated: "bg-red-100 text-red-700",
     completed: "bg-gray-100 text-gray-600",
     cancelled: "bg-red-100 text-red-700",
   };
@@ -225,6 +231,27 @@ export default function MentorshipClient({
           Connect with experienced mentors or become one yourself
         </p>
       </div>
+
+      {viewerPrograms.length > 0 && (
+        <section aria-labelledby="program-reports" className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+          <h2 id="program-reports" className="text-sm font-semibold text-gray-900">
+            Program reports
+          </h2>
+          <ul className="mt-2 space-y-1">
+            {viewerPrograms.map((p) => (
+              <li key={p.id}>
+                <Link
+                  href={`/learn/mentorship/programs/${p.id}`}
+                  className="text-sm font-medium text-primary-700 underline hover:text-primary-800"
+                >
+                  {p.name}
+                </Link>
+                {p.sponsor && <span className="text-sm text-gray-600"> · {p.sponsor}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Success banner */}
       {requestSuccess && (
