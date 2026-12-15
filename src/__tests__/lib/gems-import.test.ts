@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("@/lib/supabase/service", () => ({ createServiceClient: vi.fn() }));
 
 import { createServiceClient } from "@/lib/supabase/service";
+import { MAX_LISTED, catchUpStalled, compareGems } from "@/lib/gems/import/compare";
 import {
   mapContact,
   mapCustomer,
@@ -254,6 +255,8 @@ function memoryDb(seed: Record<string, Table>) {
     let descending = false;
     let window: [number, number] | null = null;
     let columns = "";
+    /** select(..., { head: true }): answer with how many rows match, not the rows. */
+    let counting = false;
 
     const run = (): { data: unknown; error: { code?: string; message: string } | null } => {
       if (op === "insert") {
@@ -281,6 +284,7 @@ function memoryDb(seed: Record<string, Table>) {
         return { data: null, error: null };
       }
       const matched = rows.filter((r) => filters.every((f) => f(r)));
+      if (counting) return { data: null, count: matched.length, error: null } as never;
       if (op === "update") {
         for (const row of matched) {
           if (table === "gems_training_events") {
@@ -317,7 +321,7 @@ function memoryDb(seed: Record<string, Table>) {
     };
 
     const builder = {
-      select: (selected = "") => ((columns = selected), builder),
+      select: (selected = "", opts?: { head?: boolean }) => ((columns = selected), (counting = opts?.head === true), builder),
       insert: (values: Record<string, unknown>[] | Record<string, unknown>) => ((op = "insert"), (payload = [values].flat()), builder),
       update: (values: Record<string, unknown>) => ((op = "update"), (payload = [values]), builder),
       upsert: (values: Record<string, unknown>[], opts: { onConflict: string }) => (
@@ -327,6 +331,7 @@ function memoryDb(seed: Record<string, Table>) {
       in: (column: string, values: unknown[]) => (filters.push((r) => values.includes(read(r, column))), builder),
       gte: (column: string, value: string) => (filters.push((r) => String(read(r, column)) >= value), builder),
       not: (column: string, _is: string, _null: null) => (filters.push((r) => read(r, column) !== null), builder),
+      is: (column: string, _null: null) => (filters.push((r) => read(r, column) === null), builder),
       order: (column: string, opts?: { ascending?: boolean }) => ((orderBy = column), (descending = opts?.ascending === false), builder),
       range: (start: number, end: number) => ((window = [start, end]), builder),
       limit: (n: number) => ((window = [0, n - 1]), builder),
@@ -752,5 +757,203 @@ describe("importGems", () => {
     db.tables.external_integrations.push({ id: "second", provider: "gems", is_active: true, config: {} });
     vi.mocked(createServiceClient).mockReturnValue(db.client as never);
     await expect(importGems({ dryRun: true, userId: null })).rejects.toThrow(/more than one/);
+  });
+});
+
+// ─── Comparison ──────────────────────────────────────────────
+
+describe("compareGems", () => {
+  const NOW = new Date("2031-01-10T13:00:00Z");
+  beforeEach(() => {
+    vi.mocked(createServiceClient).mockReset();
+  });
+
+  /** An LMS that has imported the seed GEMS, with every write so far forgotten. */
+  async function imported() {
+    const db = seed();
+    await run(db);
+    db.writes.length = 0;
+    return db;
+  }
+  const compare = (db: ReturnType<typeof memoryDb>, showValues = true) => {
+    vi.mocked(createServiceClient).mockReturnValue(db.client as never);
+    return compareGems({ showValues, now: NOW });
+  };
+
+  it("finds nothing differing straight after an import, and writes nothing", async () => {
+    const db = await imported();
+    const runsBefore = db.tables.gems_import_runs.length;
+    const result = await compare(db);
+
+    expect(result).toMatchObject({ status: "completed", compared_at: NOW.toISOString(), differences: [], differences_not_listed: 0 });
+    expect(result.types.customer).toEqual({
+      in_gems: 1, in_both: 1, same: 1, differ: 0, to_import: 0, refused: 0, gone: 0, made_in_lms: 0,
+    });
+    expect(result.types.event).toMatchObject({ in_gems: 2, in_both: 2, same: 2, differ: 0 });
+    // The customer division GEMS holds with no customer is still refused.
+    expect(result.types.customer_division).toMatchObject({ in_gems: 2, in_both: 1, same: 1, refused: 1 });
+    expect(db.writes).toEqual([]);
+    expect(db.tables.gems_import_runs).toHaveLength(runsBefore);
+  });
+
+  it("lists a field edited in the LMS alone, which the import leaves without reporting", async () => {
+    const db = await imported();
+    lmsRow(db, "gems_customers", 1).city = "Newtown";
+
+    const result = await compare(db);
+    expect(result.types.customer).toMatchObject({ in_both: 1, same: 0, differ: 1 });
+    expect(result.differences).toEqual([
+      {
+        target: "customer", record_id: lmsRow(db, "gems_customers", 1).id, label: "Customer (GEMS id 1)",
+        column: "city", kind: "lms", link: false, gems: "Exampleton", lms: "Newtown",
+      },
+    ]);
+    // The import itself says nothing of it.
+    expect((await run(db, true)).issues.filter((i) => i.includes("Customer (GEMS id 1)"))).toEqual([]);
+  });
+
+  it("says what happens to each differing field: copied by the next import, or kept", async () => {
+    const db = await imported();
+    const customer = lmsRow(db, "gems_customers", 1);
+    // Changed in GEMS only; changed in both; emptied in the LMS only.
+    gemsChanges(db, "Customer", 1, { contactNo: "555-0199", city: "Gemsville" });
+    customer.city = "Lmsville";
+    customer.email = null;
+
+    const result = await compare(db);
+    // One record, however many of its fields differ.
+    expect(result.types.customer).toMatchObject({ in_both: 1, same: 0, differ: 1 });
+    expect(result.differences.map((d) => [d.column, d.kind, d.gems, d.lms])).toEqual([
+      ["city", "both", "Gemsville", "Lmsville"],
+      ["phone", "waiting", "555-0199", "555-0100"],
+      ["email", "lms", "office@example.test", null],
+    ]);
+  });
+
+  it("names a differing field without its values for a caller who may not open the records", async () => {
+    const db = await imported();
+    lmsRow(db, "gems_customers", 1).city = "Newtown";
+
+    const result = await compare(db, false);
+    expect(result.values_shown).toBe(false);
+    expect(result.types.customer).toMatchObject({ same: 0, differ: 1 });
+    expect(result.differences).toEqual([
+      expect.objectContaining({ label: "Customer (GEMS id 1)", column: "city", kind: "lms", gems: null, lms: null }),
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(/Newtown|Exampleton/);
+    expect((await compare(db)).values_shown).toBe(true);
+  });
+
+  it("does not send the ids of a link that differs", async () => {
+    const db = await imported();
+    lmsRow(db, "gems_training_events", 50).training_location_id = "some-other-location";
+
+    const result = await compare(db);
+    expect(result.differences).toEqual([
+      expect.objectContaining({ label: "Event 2031-004", column: "training_location_id", kind: "lms", link: true, gems: null, lms: null }),
+    ]);
+  });
+
+  it("counts what is in one system only: new in GEMS, gone from GEMS, and made in the LMS", async () => {
+    const db = await imported();
+    db.tables.gems_mirror_records.push(mirrored("Customer", 9, { customerId: 9, customerName: "Later Agency", isActive: true }));
+    db.tables.gems_customers.push(
+      { id: "made-here", gems_id: null, name: "Made In The LMS" },
+      // In the LMS from an earlier import; GEMS no longer returns it.
+      { id: "left-gems", gems_id: 3, name: "Former Agency" }
+    );
+
+    const { types } = await compare(db);
+    expect(types.customer).toMatchObject({ in_gems: 2, in_both: 1, to_import: 1, gone: 1, made_in_lms: 1 });
+    expect(types.location).toMatchObject({ to_import: 0, gone: 0, made_in_lms: 0 });
+  });
+
+  it("lists at most the first differing fields and counts the rest", async () => {
+    const db = seed();
+    const extra = MAX_LISTED + 5;
+    for (let i = 0; i < extra; i++) {
+      db.tables.gems_mirror_records.push(
+        mirrored("Customer", 100 + i, { customerId: 100 + i, customerName: `Agency ${i}`, city: "Exampleton", isActive: true })
+      );
+    }
+    await run(db);
+    for (const row of db.tables.gems_customers) row.city = "Elsewhere";
+
+    const result = await compare(db);
+    expect(result.types.customer.differ).toBe(extra + 1);
+    expect(result.differences).toHaveLength(MAX_LISTED);
+    expect(result.differences_not_listed).toBe(6);
+  });
+
+  it("cuts a long value short", async () => {
+    const db = await imported();
+    lmsRow(db, "gems_customers", 1).notes = "n".repeat(500);
+    const [difference] = (await compare(db)).differences;
+    expect(difference).toMatchObject({ column: "notes", gems: null });
+    expect(difference.lms).toHaveLength(201);
+    expect(difference.lms!.endsWith("…")).toBe(true);
+  });
+
+  it("says how fresh the copy of GEMS is", async () => {
+    const db = await imported();
+    db.tables.gems_mirror_runs = [
+      { started_at: "2031-01-10T10:45:00Z", completed_at: "2031-01-10T10:46:00Z", status: "completed", sweep_cursor: 300 },
+      { started_at: "2031-01-10T12:45:00Z", completed_at: "2031-01-10T12:46:00Z", status: "partial", sweep_cursor: 400 },
+      { started_at: "2031-01-10T11:45:00Z", completed_at: "2031-01-10T11:46:00Z", status: "completed", sweep_cursor: 350 },
+    ];
+    const events = db.tables.gems_mirror_records.filter((r) => r.entity === "TrainingEvent");
+    events[0].last_seen_at = "2031-01-10T12:45:00Z";
+    events[1].last_seen_at = "2031-01-03T08:45:00Z";
+
+    const { freshness } = await compare(db);
+    expect(freshness).toEqual({
+      last_mirror_run: { started_at: "2031-01-10T12:45:00Z", completed_at: "2031-01-10T12:46:00Z", status: "partial" },
+      last_import_run: expect.objectContaining({ started_at: "2031-01-10T12:00:00.000Z", status: "completed" }),
+      oldest_event_read_at: "2031-01-03T08:45:00Z",
+      catch_up_position: 400,
+      catch_up_stalled: false,
+    });
+
+    for (const r of db.tables.gems_mirror_runs) r.sweep_cursor = 400;
+    expect((await compare(db)).freshness).toMatchObject({ catch_up_position: 400, catch_up_stalled: true });
+  });
+
+  it("answers with nothing read yet as never, not as an error", async () => {
+    const db = seed();
+    db.tables.gems_mirror_records = db.tables.gems_mirror_records.filter((r) => r.entity !== "TrainingEvent");
+    const { freshness, types } = await compare(db);
+    expect(freshness).toEqual({
+      last_mirror_run: null, last_import_run: null, oldest_event_read_at: null, catch_up_position: null, catch_up_stalled: false,
+    });
+    expect(types.customer).toMatchObject({ in_gems: 1, in_both: 0, to_import: 1 });
+  });
+
+  it("fails rather than report that nothing differs when the records cannot be read", async () => {
+    const db = await imported();
+    db.tables.external_integrations.length = 0;
+    await expect(compare(db)).rejects.toThrow(/no active GEMS integration/);
+
+    const broken = await imported();
+    const from = broken.client.from;
+    broken.client.from = ((table: string) => {
+      if (table === "gems_import_snapshots") throw new Error("snapshots unavailable");
+      return from(table);
+    }) as typeof from;
+    await expect(compare(broken)).rejects.toThrow("snapshots unavailable");
+  });
+});
+
+describe("catchUpStalled", () => {
+  it("is true only when the last three runs all left the sweep at one event id", () => {
+    expect(catchUpStalled([9111, 9111, 9111])).toBe(true);
+    expect(catchUpStalled([9161, 9111, 9111])).toBe(false);
+    // Older runs do not count once it is moving again.
+    expect(catchUpStalled([9211, 9161, 9111, 9111, 9111])).toBe(false);
+  });
+
+  it("is not claimed from too few runs, or before the sweep has a position", () => {
+    expect(catchUpStalled([9111, 9111])).toBe(false);
+    expect(catchUpStalled([])).toBe(false);
+    expect(catchUpStalled([null, null, null])).toBe(false);
   });
 });

@@ -13,8 +13,9 @@ import {
   type Mapped,
   type Row,
   type TargetKey,
+  type Value,
 } from "./mapping";
-import { mergeRecord } from "./merge";
+import { mergeRecord, sameValue, type MergeResult } from "./merge";
 import { importEventFinance, emptyFinanceStats, type FinanceStats } from "./finance-run";
 
 // ─────────────────────────────────────────────────────────────────
@@ -69,6 +70,28 @@ export interface GemsImportResult {
   finance: FinanceStats;
 }
 
+/** One field on which an LMS record and its GEMS record disagree now. */
+export interface FieldDifference {
+  column: string;
+  /**
+   * waiting: GEMS changed it, and the next import copies it to the LMS.
+   * lms: changed in the LMS; GEMS still has the value the import took.
+   * both: changed in GEMS and in the LMS; the LMS value is kept.
+   */
+  kind: "waiting" | "lms" | "both";
+  gems: Value;
+  lms: Value;
+}
+
+/** A record that is in both GEMS and the LMS, with the fields that differ. */
+export interface ComparedRecord {
+  target: TargetKey;
+  recordId: string;
+  /** As an issue names it: a GEMS id or an event code, never a name. */
+  label: string;
+  differences: FieldDifference[];
+}
+
 interface TargetDef {
   key: TargetKey;
   table: string;
@@ -120,6 +143,9 @@ const TARGETS: readonly TargetDef[] = [
     },
   },
 ];
+
+/** The LMS table each record type is kept in. */
+export const IMPORT_TABLES = Object.fromEntries(TARGETS.map((t) => [t.key, t.table])) as Record<TargetKey, string>;
 
 /** Rows per read; also PostgREST's usual ceiling for one response. */
 const PAGE = 1000;
@@ -336,6 +362,12 @@ export interface ImportOptions {
   scheduled?: boolean;
   now?: Date;
   timeBudgetMs?: number;
+  /**
+   * Called once for each record that is in both GEMS and the LMS, with the
+   * fields on which the two differ. The comparison screen's way in: a dry
+   * run already reads and maps everything a comparison needs.
+   */
+  onCompared?: (record: ComparedRecord) => void;
 }
 
 export async function importGems(options: ImportOptions): Promise<GemsImportResult> {
@@ -547,6 +579,12 @@ async function importTarget(def: TargetDef, state: RunState, stats: TargetStats)
       stats.kept_lms++;
       note(`${label}: changed in both GEMS and the LMS, LMS kept: ${merge.conflicts.join(", ")}`);
     }
+    options.onCompared?.({
+      target: def.key,
+      recordId: existing.id,
+      label,
+      differences: differencesOf(mapped.fields, existing, merge),
+    });
     if (Object.keys(merge.changes).length === 0) {
       if (merge.conflicts.length === 0) stats.unchanged++;
       if (merge.snapshotChanged) toSnapshot.push(snapshotOf(existing.id, merge.snapshot));
@@ -596,6 +634,23 @@ async function importTarget(def: TargetDef, state: RunState, stats: TargetStats)
     }
   }
   return finished;
+}
+
+/**
+ * The fields on which the LMS and GEMS disagree, and what the import does
+ * about each. An edit made only in the LMS is in neither `changes` nor
+ * `conflicts`: the import leaves it alone without a word, which is why
+ * the comparison lists it.
+ */
+function differencesOf(gems: Row, current: Row, merge: MergeResult): FieldDifference[] {
+  return Object.entries(gems)
+    .filter(([column, gemsValue]) => !sameValue(current[column], gemsValue))
+    .map(([column, gemsValue]) => ({
+      column,
+      kind: column in merge.changes ? "waiting" : merge.conflicts.includes(column) ? "both" : "lms",
+      gems: gemsValue,
+      lms: current[column] ?? null,
+    }));
 }
 
 /**

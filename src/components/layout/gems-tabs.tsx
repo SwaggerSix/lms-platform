@@ -15,6 +15,7 @@ const RECORD_TABS = [
 const ADMIN_TABS = [
   { label: "Matching", href: "/gems/matching" },
   { label: "Import", href: "/gems/import" },
+  { label: "Compare", href: "/gems/comparison" },
   { label: "Access", href: "/gems/access" },
 ];
 

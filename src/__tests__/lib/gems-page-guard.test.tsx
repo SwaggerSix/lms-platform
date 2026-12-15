@@ -65,6 +65,7 @@ describe("GEMS tab bar", () => {
     expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Import" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Matching" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Compare" })).not.toBeInTheDocument();
   });
 
   it("shows someone who only administers GEMS the Import and Access tabs alone", async () => {
@@ -72,6 +73,7 @@ describe("GEMS tab bar", () => {
     expect(await screen.findByRole("link", { name: "Access" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Import" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Matching" })).toHaveAttribute("href", "/gems/matching");
+    expect(screen.getByRole("link", { name: "Compare" })).toHaveAttribute("href", "/gems/comparison");
     expect(screen.queryByRole("link", { name: "Training Events" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Calendar" })).not.toBeInTheDocument();
   });
