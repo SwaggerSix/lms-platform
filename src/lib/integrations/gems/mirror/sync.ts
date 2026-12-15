@@ -62,7 +62,11 @@ export interface GemsMirrorResult {
 
 /** Default budget of past events read one by one per run. */
 const DEFAULT_EVENT_READS = 150;
-/** Past events this recent are re-read every run (actuals land after delivery). */
+/**
+ * Past events this recent are re-read every run (actuals land after
+ * delivery), newest first, as far as the budget allows: planEventReads
+ * keeps part of it for the sweep through older events.
+ */
 const RECENT_DAYS = 180;
 /** Stop reading GEMS this long after starting, to finish inside the 300 s function limit. */
 const DEFAULT_TIME_BUDGET_MS = 230_000;

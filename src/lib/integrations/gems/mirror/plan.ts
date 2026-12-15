@@ -203,6 +203,15 @@ export function planChanges(
   return plan;
 }
 
+/**
+ * The part of each run's budget kept for the history sweep, however many
+ * recent events there are. Without it the sweep stops for good once recent
+ * events alone fill the budget, and ids the LMS has never read stay
+ * unread. That happened in December 2026, when the sweep reached 86 blank
+ * events GEMS dates inside the recent window.
+ */
+const SWEEP_SHARE = 1 / 3;
+
 export interface EventReadPlan {
   /** Recently held events to re-read, newest first. */
   recent: string[];
@@ -217,12 +226,13 @@ export interface EventReadPlan {
  *
  * GEMS's search lists upcoming events only, yet past events keep changing
  * (actual expenses and invoices are entered after delivery). So each run:
- *  1. re-reads every mirrored event that started on or after `recentSince`
- *     and is not in the upcoming search, newest first;
- *  2. spends what is left of `budget` sweeping event ids upward from
- *     after `prevCursor`, wrapping back to 1 past the highest known id,
- *     so every event, including ones the LMS has never seen, is read
- *     again every few runs.
+ *  1. re-reads the mirrored events that started on or after `recentSince`
+ *     and are not in the upcoming search, newest first, up to the part of
+ *     `budget` not kept for the sweep (see SWEEP_SHARE);
+ *  2. spends the rest of `budget` sweeping event ids upward from after
+ *     `prevCursor`, wrapping back to 1 past the highest known id, so
+ *     every event, including ones the LMS has never seen and recent ones
+ *     step 1 had no room for, is read again every few runs.
  */
 export function planEventReads(input: {
   existing: ReadonlyMap<string, ExistingRecord>;
@@ -238,7 +248,7 @@ export function planEventReads(input: {
     .filter(([id, r]) => !r.missing && r.eventDate !== null && r.eventDate >= recentSince && !upcomingIds.has(id))
     .sort((a, b) => (b[1].eventDate! < a[1].eventDate! ? -1 : b[1].eventDate! > a[1].eventDate! ? 1 : 0))
     .map(([id]) => id)
-    .slice(0, budget);
+    .slice(0, budget - Math.ceil(budget * SWEEP_SHARE));
 
   const numericIds = [...existing.keys(), ...upcomingIds]
     .map((id) => Number(id))
