@@ -15,6 +15,7 @@ import {
   type TargetKey,
 } from "./mapping";
 import { mergeRecord } from "./merge";
+import { importEventFinance, emptyFinanceStats, type FinanceStats } from "./finance-run";
 
 // ─────────────────────────────────────────────────────────────────
 // GEMS import: copy the read-only GEMS mirror into the LMS's own GEMS
@@ -64,6 +65,8 @@ export interface GemsImportResult {
   issues: string[];
   /** Issues beyond the first MAX_ISSUES, counted but not listed. */
   issues_not_listed: number;
+  /** Phase 3a finance step; enabled is false when it was turned off. */
+  finance: FinanceStats;
 }
 
 interface TargetDef {
@@ -294,6 +297,8 @@ export interface ImportSource {
   integrationId: string;
   /** Whether the hourly scheduled import is turned on. */
   scheduleEnabled: boolean;
+  /** Whether the Phase 3a finance step of the import is turned on. */
+  financeEnabled: boolean;
 }
 
 /**
@@ -303,7 +308,7 @@ export interface ImportSource {
 export async function findImportSource(service: Service): Promise<ImportSource> {
   const { data, error } = await service
     .from("external_integrations")
-    .select("id, config->import_schedule_enabled")
+    .select("id, config->import_schedule_enabled, config->finance_import_enabled")
     .eq("provider", "gems")
     .eq("is_active", true)
     .limit(2);
@@ -311,8 +316,16 @@ export async function findImportSource(service: Service): Promise<ImportSource> 
   if (!data || data.length === 0) throw new Error("There is no active GEMS integration to import from");
   // LMS records carry only GEMS's own key, so two GEMS systems cannot be told apart.
   if (data.length > 1) throw new Error("There is more than one active GEMS integration; the import needs exactly one");
-  const row = data[0] as unknown as { id: string; import_schedule_enabled: unknown };
-  return { integrationId: row.id, scheduleEnabled: row.import_schedule_enabled === true };
+  const row = data[0] as unknown as {
+    id: string;
+    import_schedule_enabled: unknown;
+    finance_import_enabled: unknown;
+  };
+  return {
+    integrationId: row.id,
+    scheduleEnabled: row.import_schedule_enabled === true,
+    financeEnabled: row.finance_import_enabled === true,
+  };
 }
 
 export interface ImportOptions {
@@ -337,13 +350,14 @@ export async function importGems(options: ImportOptions): Promise<GemsImportResu
     sessions_linked: 0,
     issues: [],
     issues_not_listed: 0,
+    finance: emptyFinanceStats(false),
   };
   const note = (issue: string) => {
     if (result.issues.length < MAX_ISSUES) result.issues.push(issue);
     else result.issues_not_listed++;
   };
 
-  const { integrationId, scheduleEnabled } = await findImportSource(service);
+  const { integrationId, scheduleEnabled, financeEnabled } = await findImportSource(service);
   if (options.scheduled && !scheduleEnabled) {
     return { ...result, status: "skipped", reason: "The scheduled GEMS import is not turned on" };
   }
@@ -399,6 +413,25 @@ export async function importGems(options: ImportOptions): Promise<GemsImportResu
       result.status = "partial";
     } else {
       result.sessions_linked = Number(linked.data ?? 0);
+    }
+
+    // Finance (Phase 3a): promote each imported event's money into its own
+    // tables, only when turned on. A failure makes the run partial but does
+    // not undo the records already imported.
+    if (financeEnabled) {
+      try {
+        result.finance = await importEventFinance({
+          service,
+          integrationId,
+          eventIds: state.ids.get("event")!,
+          dryRun: options.dryRun,
+          deadline: state.deadline,
+          note,
+        });
+      } catch (err) {
+        note(`GEMS finance import: ${message(err)}`);
+        result.status = "partial";
+      }
     }
   } catch (err) {
     note(message(err));

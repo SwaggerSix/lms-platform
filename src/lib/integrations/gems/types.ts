@@ -68,6 +68,15 @@ export interface GemsConfig {
    * run from the Import screen, whatever this is set to.
    */
   import_schedule_enabled?: boolean;
+  /**
+   * Turns on the Phase 3a finance step of the import: promoting each
+   * imported event's money (expense lines and the financial snapshot) from
+   * the mirror into gems_event_expense_lines and gems_event_financials.
+   * Off unless set, so billing data is not promoted into structured tables
+   * until a GEMS administrator turns it on. Totals and profit are not
+   * computed regardless (they await finance's formula sign-off).
+   */
+  finance_import_enabled?: boolean;
 }
 
 // ─── Raw GEMS API shapes (nested objects as returned by /api/*) ──
