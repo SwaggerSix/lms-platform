@@ -170,6 +170,17 @@ describe("GEMS import mapping", () => {
   ])("skips an event the LMS could not hold: %j", (change, reason) => {
     expect(mapEvent({ ...event, ...change }, context())).toEqual({ skip: reason });
   });
+
+  it("tells a blank event, with nothing to tell it by, from one that only lacks a code", () => {
+    // As GEMS writes one: dates filled in, links as 0 or null, the rest empty.
+    const blank = { eventId: 90, eventCode: "", courseStatus: null, courseProductId: 0, customerId: null, startDate: "2031-03-03T00:00:00" };
+    expect(mapEvent(blank, context())).toEqual({ skip: "no event code, status, course or customer", blank: true });
+
+    // Anything that says what the event is makes it one to look at, not a blank.
+    for (const known of [{ courseStatus: "Scheduled" }, { courseProductId: 7 }, { customerId: 1 }]) {
+      expect(mapEvent({ ...blank, ...known }, context())).toEqual({ skip: "its event code is not in the form YYYY-NNN" });
+    }
+  });
 });
 
 // ─── Merge ───────────────────────────────────────────────────
@@ -646,6 +657,44 @@ describe("importGems", () => {
     expect(lmsRow(db, "gems_training_events", 50)).toBeDefined();
   });
 
+  it("reports blank events in one line with a count, apart from events it refuses", async () => {
+    const db = seed();
+    const blank = (gemsId: number) => mirrored("TrainingEvent", gemsId, { eventId: gemsId, eventCode: "", startDate: "2031-05-05T00:00:00" });
+    db.tables.gems_mirror_records.push(
+      blank(912), blank(907), blank(940),
+      // No code, but a customer: a real event someone has to finish in GEMS.
+      mirrored("TrainingEvent", 60, { eventId: 60, eventCode: "", customerId: 1, startDate: "2031-05-05T00:00:00" })
+    );
+
+    const result = await run(db);
+    expect(result.stats.event).toMatchObject({ in_gems: 6, created: 2, skipped: 1, blank: 3 });
+    expect(result.issues.filter((i) => i.includes("Event") || i.includes("event"))).toEqual([
+      "Event (GEMS id 60) was not imported: its event code is not in the form YYYY-NNN",
+      "3 of GEMS's training events are blank (no event code, status, course or customer) and were not imported: GEMS ids between 907 and 940",
+    ]);
+    expect(db.tables.gems_training_events.map((e) => e.gems_id).sort()).toEqual([50, 51]);
+    // Record types with no blank records say nothing of them.
+    expect(result.stats.customer.blank).toBe(0);
+    expect(result.issues.filter((i) => i.includes("blank"))).toHaveLength(1);
+  });
+
+  it("names the one blank event by its id, and keeps the list short however many there are", async () => {
+    const db = seed();
+    const blank = (gemsId: number) => mirrored("TrainingEvent", gemsId, { eventId: gemsId, eventCode: "" });
+    db.tables.gems_mirror_records.push(blank(907));
+    expect((await run(db, true)).issues).toContain(
+      "1 of GEMS's training events is blank (no event code, status, course or customer) and was not imported: GEMS id 907"
+    );
+
+    // More blank events than a run lists issues: still one line, and nothing pushed off the list.
+    for (let i = 0; i < 300; i++) db.tables.gems_mirror_records.push(blank(1000 + i));
+    const many = await run(db, true);
+    expect(many.stats.event).toMatchObject({ blank: 301, skipped: 0 });
+    expect(many.issues_not_listed).toBe(0);
+    expect(many.issues).toHaveLength(2);
+    expect(many.issues[1]).toMatch(/^301 of GEMS's training events are blank .* GEMS ids between 907 and 1299$/);
+  });
+
   it("counts a record GEMS no longer returns and leaves it as it is", async () => {
     const db = seed();
     await run(db);
@@ -787,7 +836,7 @@ describe("compareGems", () => {
 
     expect(result).toMatchObject({ status: "completed", compared_at: NOW.toISOString(), differences: [], differences_not_listed: 0 });
     expect(result.types.customer).toEqual({
-      in_gems: 1, in_both: 1, same: 1, differ: 0, to_import: 0, refused: 0, gone: 0, made_in_lms: 0,
+      in_gems: 1, in_both: 1, same: 1, differ: 0, to_import: 0, refused: 0, blank: 0, gone: 0, made_in_lms: 0,
     });
     expect(result.types.event).toMatchObject({ in_gems: 2, in_both: 2, same: 2, differ: 0 });
     // The customer division GEMS holds with no customer is still refused.
@@ -866,6 +915,16 @@ describe("compareGems", () => {
     const { types } = await compare(db);
     expect(types.customer).toMatchObject({ in_gems: 2, in_both: 1, to_import: 1, gone: 1, made_in_lms: 1 });
     expect(types.location).toMatchObject({ to_import: 0, gone: 0, made_in_lms: 0 });
+  });
+
+  it("counts blank GEMS events apart from the ones the import refuses", async () => {
+    const db = await imported();
+    db.tables.gems_mirror_records.push(
+      mirrored("TrainingEvent", 907, { eventId: 907, eventCode: "" }),
+      mirrored("TrainingEvent", 908, { eventId: 908, eventCode: "" }),
+      mirrored("TrainingEvent", 60, { eventId: 60, eventCode: "", customerId: 1 })
+    );
+    expect((await compare(db)).types.event).toMatchObject({ in_gems: 5, in_both: 2, refused: 1, blank: 2 });
   });
 
   it("lists at most the first differing fields and counts the rest", async () => {

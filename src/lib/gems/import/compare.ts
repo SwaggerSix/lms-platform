@@ -35,6 +35,8 @@ export interface TypeComparison {
   to_import: number;
   /** In GEMS only, and the import refuses them; the Import screen says why. */
   refused: number;
+  /** In GEMS only, with nothing to tell them by; never brought in. */
+  blank: number;
   /** In the LMS, and GEMS no longer returns them. */
   gone: number;
   /** Made in the LMS: no GEMS record. */
@@ -235,6 +237,7 @@ export async function compareGems(options: CompareOptions): Promise<GemsComparis
             differ,
             to_import: stats.created,
             refused: stats.skipped,
+            blank: stats.blank,
             gone: stats.gone,
             made_in_lms: madeInLms[target],
           },

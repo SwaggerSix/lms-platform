@@ -27,6 +27,7 @@ const COUNT_COLUMNS: Array<{ key: keyof TypeComparison; label: string }> = [
   { key: "differ", label: "Differ" },
   { key: "to_import", label: "Waiting for import" },
   { key: "refused", label: "Refused" },
+  { key: "blank", label: "Blank in GEMS" },
   { key: "gone", label: "Gone from GEMS" },
   { key: "made_in_lms", label: "Made in the LMS" },
 ];
@@ -182,6 +183,10 @@ export default function ComparisonAdmin() {
                   Import
                 </Link>{" "}
                 tab lists each one and why.
+              </li>
+              <li>
+                Blank records are in GEMS with nothing to tell them by: for an event, no code, status, course or customer.
+                They are not brought in.
               </li>
             </ul>
           </section>

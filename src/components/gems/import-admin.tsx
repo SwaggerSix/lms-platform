@@ -24,6 +24,8 @@ interface Stats {
   unchanged: number;
   kept_lms: number;
   skipped: number;
+  /** Records with nothing filled in in GEMS. Runs before this was counted do not have it. */
+  blank?: number;
   gone: number;
 }
 
@@ -183,6 +185,7 @@ export default function ImportAdmin() {
                   <TableHead className="text-right">No change</TableHead>
                   <TableHead className="text-right">LMS edit kept</TableHead>
                   <TableHead className="text-right">Skipped</TableHead>
+                  <TableHead className="text-right">Blank in GEMS</TableHead>
                   <TableHead className="text-right">Gone from GEMS</TableHead>
                 </TableRow>
               </TableHeader>
@@ -198,6 +201,7 @@ export default function ImportAdmin() {
                       <TableCell className="text-right">{s?.unchanged ?? 0}</TableCell>
                       <TableCell className="text-right">{s?.kept_lms ?? 0}</TableCell>
                       <TableCell className="text-right">{s?.skipped ?? 0}</TableCell>
+                      <TableCell className="text-right">{s?.blank ?? 0}</TableCell>
                       <TableCell className="text-right">{s?.gone ?? 0}</TableCell>
                     </TableRow>
                   );
