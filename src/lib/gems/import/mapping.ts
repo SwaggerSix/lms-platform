@@ -49,7 +49,16 @@ export type Mapped =
       /** Things worth telling an administrator, without names. */
       notes: string[];
     }
-  | { skip: string };
+  | {
+      /** Why the record cannot be imported. */
+      skip: string;
+      /**
+       * GEMS holds nothing to tell the record by. Blank records are counted
+       * and reported in one line, with `skip` saying what is missing,
+       * because GEMS can hold thousands of them.
+       */
+      blank?: true;
+    };
 
 const NO_NAME = "(no name in GEMS)";
 
@@ -228,6 +237,10 @@ export function mapEvent(row: unknown, ctx: MapContext): Mapped {
   const gemsId = id(row, "eventId");
   if (gemsId === null) return { skip: "no event id" };
   const eventCode = text(row, "eventCode");
+  // GEMS made a long run of events with nothing filled in (November 2026).
+  if (eventCode === null && text(row, "courseStatus") === null && id(row, "courseProductId") === null && id(row, "customerId") === null) {
+    return { skip: "no event code, status, course or customer", blank: true };
+  }
   if (eventCode === null || !EVENT_CODE.test(eventCode)) return { skip: "its event code is not in the form YYYY-NNN" };
   const startDate = gemsDatePart(getField(row, "startDate"));
   if (startDate === null) return { skip: "it has no start date" };

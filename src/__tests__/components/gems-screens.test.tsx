@@ -628,7 +628,7 @@ describe("access screen", () => {
 
 describe("import screen", () => {
   const stats = (created: number, skipped = 0) => ({
-    in_gems: created + skipped, created, updated: 0, unchanged: 0, kept_lms: 0, skipped, gone: 0,
+    in_gems: created + skipped, created, updated: 0, unchanged: 0, kept_lms: 0, skipped, blank: 0, gone: 0,
   });
   const RESULT = {
     run_id: null, dry_run: true, status: "completed", issues_not_listed: 0, sessions_linked: 0,
@@ -656,9 +656,31 @@ describe("import screen", () => {
     expect(sent).toEqual([{ method: "POST", url: "/api/gems/import", body: { dry_run: true } }]);
     expect(screen.getByText("Nothing was changed.")).toBeInTheDocument();
     const events = screen.getByRole("row", { name: /Training events/ });
-    expect(within(events).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Training events", "12", "12", "0", "0", "0", "0", "0"]);
+    expect(within(events).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Training events", "12", "12", "0", "0", "0", "0", "0", "0"]);
     expect(screen.getByText(/Customer division \(GEMS id 7\) was not imported/)).toBeInTheDocument();
     expect(screen.queryByText(/Class sessions/)).not.toBeInTheDocument();
+  });
+
+  it("shows blank GEMS events in a column of their own, and 0 for a result from before they were counted", async () => {
+    const user = userEvent.setup();
+    const older = { ...stats(4), blank: undefined };
+    api({
+      ...IMPORT,
+      "POST /api/gems/import": {
+        ...RESULT,
+        stats: { ...RESULT.stats, customer: older, event: { ...stats(12, 2), in_gems: 150, blank: 136 } },
+        issues: ["136 of GEMS's training events are blank (no event code, status, course or customer) and were not imported: GEMS ids between 9023 and 9161"],
+      },
+    });
+    render(<ImportAdmin />);
+    await screen.findByText("The import has not been run yet");
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+
+    const events = await screen.findByRole("row", { name: /Training events/ });
+    expect(screen.getByRole("columnheader", { name: "Blank in GEMS" })).toBeInTheDocument();
+    expect(within(events).getAllByRole("cell").map((c) => c.textContent)).toEqual(["Training events", "150", "12", "0", "0", "0", "2", "136", "0"]);
+    expect(within(screen.getByRole("row", { name: /^Customers/ })).getAllByRole("cell")[7]).toHaveTextContent("0");
+    expect(screen.getByText(/^136 of GEMS's training events are blank/)).toBeInTheDocument();
   });
 
   it("says how many class sessions a run would link, or did", async () => {
@@ -705,7 +727,7 @@ describe("import screen", () => {
 
 describe("compare screen", () => {
   const counts = (over: Record<string, number> = {}) => ({
-    in_gems: 3, in_both: 3, same: 3, differ: 0, to_import: 0, refused: 0, gone: 0, made_in_lms: 0, ...over,
+    in_gems: 3, in_both: 3, same: 3, differ: 0, to_import: 0, refused: 0, blank: 0, gone: 0, made_in_lms: 0, ...over,
   });
   const run = (startedAt: string) => ({ started_at: startedAt, completed_at: null, status: "completed" });
   const COMPARISON = {
@@ -715,7 +737,7 @@ describe("compare screen", () => {
     types: {
       division: counts(), customer: counts({ same: 2, differ: 1 }), customer_division: counts({ in_gems: 4, refused: 1 }),
       location: counts(), contact: counts(),
-      event: counts({ in_gems: 14, in_both: 12, same: 11, differ: 1, to_import: 1, refused: 1, made_in_lms: 2 }),
+      event: counts({ in_gems: 150, in_both: 12, same: 11, differ: 1, to_import: 1, refused: 1, blank: 136, made_in_lms: 2 }),
     },
     differences: [
       { target: "customer", record_id: "c-1", label: "Customer (GEMS id 1)", column: "city", kind: "lms", link: false, gems: "Exampleton", lms: "Newtown" },
@@ -738,8 +760,9 @@ describe("compare screen", () => {
   it("counts each record type: in GEMS, in both, agreeing, differing, and in one system only", async () => {
     show();
     const events = await screen.findByRole("row", { name: /Training events/ });
-    expect(cells(events)).toEqual(["Training events", "14", "12", "11", "1", "1", "1", "0", "2"]);
-    expect(cells(screen.getByRole("row", { name: /Customer divisions/ }))).toEqual(["Customer divisions", "4", "3", "3", "0", "0", "1", "0", "0"]);
+    expect(cells(events)).toEqual(["Training events", "150", "12", "11", "1", "1", "1", "136", "0", "2"]);
+    expect(cells(screen.getByRole("row", { name: /Customer divisions/ }))).toEqual(["Customer divisions", "4", "3", "3", "0", "0", "1", "0", "0", "0"]);
+    expect(screen.getByRole("columnheader", { name: "Blank in GEMS" })).toBeInTheDocument();
     expect(screen.getByText("The copy is being kept up to date.")).toBeInTheDocument();
     expect(screen.getByText("Moving, at GEMS event id 400")).toBeInTheDocument();
   });

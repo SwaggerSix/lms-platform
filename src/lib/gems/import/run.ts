@@ -47,6 +47,12 @@ export interface TargetStats {
   kept_lms: number;
   /** Records that could not be imported or updated; each has an issue. */
   skipped: number;
+  /**
+   * Records GEMS holds with nothing to tell them by. Not imported, not
+   * counted in `skipped`, and reported in one issue. Runs before this was
+   * counted do not have it.
+   */
+  blank: number;
   /** Records in the LMS that GEMS no longer returns. They are left as they are. */
   gone: number;
 }
@@ -100,6 +106,8 @@ interface TargetDef {
   /** For tables shared by several GEMS sources (locations, contacts). */
   gemsSource?: string;
   map(payload: unknown, ctx: MapContext): Mapped;
+  /** What several of the records are called in an issue. */
+  plural: string;
   /** How an issue names a record: its GEMS id, or an event's code. */
   label(gemsId: number, payload: unknown): string;
 }
@@ -107,13 +115,14 @@ interface TargetDef {
 const byGemsId = (what: string) => (gemsId: number) => `${what} (GEMS id ${gemsId})`;
 
 const TARGETS: readonly TargetDef[] = [
-  { key: "division", table: "gems_divisions", entity: "Division", map: mapDivision, label: byGemsId("Division") },
-  { key: "customer", table: "gems_customers", entity: "Customer", map: mapCustomer, label: byGemsId("Customer") },
+  { key: "division", table: "gems_divisions", entity: "Division", map: mapDivision, plural: "divisions", label: byGemsId("Division") },
+  { key: "customer", table: "gems_customers", entity: "Customer", map: mapCustomer, plural: "customers", label: byGemsId("Customer") },
   {
     key: "customer_division",
     table: "gems_customer_divisions",
     entity: "CustomerDivision",
     map: mapCustomerDivision,
+    plural: "customer divisions",
     label: byGemsId("Customer division"),
   },
   {
@@ -122,6 +131,7 @@ const TARGETS: readonly TargetDef[] = [
     entity: "CourseLocation",
     gemsSource: "CourseLocation",
     map: mapLocation,
+    plural: "locations",
     label: byGemsId("Location"),
   },
   {
@@ -130,6 +140,7 @@ const TARGETS: readonly TargetDef[] = [
     entity: "CourseLocationPoc",
     gemsSource: "CourseLocationPoc",
     map: mapContact,
+    plural: "contacts",
     label: byGemsId("Contact"),
   },
   {
@@ -137,6 +148,7 @@ const TARGETS: readonly TargetDef[] = [
     table: "gems_training_events",
     entity: "TrainingEvent",
     map: mapEvent,
+    plural: "training events",
     label: (gemsId, payload) => {
       const code = getField(payload, "eventCode");
       return typeof code === "string" && code !== "" ? `Event ${code}` : `Event (GEMS id ${gemsId})`;
@@ -165,7 +177,7 @@ interface MirrorRow {
 }
 
 function emptyStats(): TargetStats {
-  return { in_gems: 0, created: 0, updated: 0, unchanged: 0, kept_lms: 0, skipped: 0, gone: 0 };
+  return { in_gems: 0, created: 0, updated: 0, unchanged: 0, kept_lms: 0, skipped: 0, blank: 0, gone: 0 };
 }
 
 function message(err: unknown): string {
@@ -555,13 +567,20 @@ async function importTarget(def: TargetDef, state: RunState, stats: TargetStats)
     last_imported_at: state.nowIso,
   });
   let finished = true;
+  const blank: { gemsIds: number[]; missing: string } = { gemsIds: [], missing: "" };
 
   for (const { record, label, mapped } of mappedRecords) {
     const existing = current.get(record.gemsId);
     stats.in_gems++;
     if ("skip" in mapped) {
-      stats.skipped++;
-      note(`${label} was not imported: ${mapped.skip}`);
+      if (mapped.blank) {
+        stats.blank++;
+        blank.gemsIds.push(record.gemsId);
+        blank.missing = mapped.skip;
+      } else {
+        stats.skipped++;
+        note(`${label} was not imported: ${mapped.skip}`);
+      }
       continue;
     }
     for (const n of mapped.notes) note(`${label}: ${n}`);
@@ -606,6 +625,8 @@ async function importTarget(def: TargetDef, state: RunState, stats: TargetStats)
     }
   }
 
+  if (blank.gemsIds.length > 0) note(blankIssue(def, blank.gemsIds, blank.missing));
+
   for (let i = 0; finished && i < toCreate.length; i += CREATE_BATCH) {
     if (Date.now() > state.deadline) {
       note(`Out of time creating ${def.table}; run the import again to carry on`);
@@ -634,6 +655,23 @@ async function importTarget(def: TargetDef, state: RunState, stats: TargetStats)
     }
   }
   return finished;
+}
+
+/**
+ * One issue for all of a record type's blank records. Listed one by one,
+ * a run of thousands would push every other issue off the list.
+ */
+function blankIssue(def: TargetDef, gemsIds: number[], missing: string): string {
+  const one = gemsIds.length === 1;
+  let [lowest, highest] = [gemsIds[0], gemsIds[0]];
+  for (const gemsId of gemsIds) {
+    if (gemsId < lowest) lowest = gemsId;
+    if (gemsId > highest) highest = gemsId;
+  }
+  return (
+    `${gemsIds.length} of GEMS's ${def.plural} ${one ? "is" : "are"} blank (${missing}) and ${one ? "was" : "were"} not imported: ` +
+    (one ? `GEMS id ${lowest}` : `GEMS ids between ${lowest} and ${highest}`)
+  );
 }
 
 /**
