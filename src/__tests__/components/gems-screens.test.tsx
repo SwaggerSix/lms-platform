@@ -17,6 +17,7 @@ import ImportAdmin from "@/components/gems/import-admin";
 import EventsCalendar from "@/components/gems/events-calendar";
 import MatchingAdmin from "@/components/gems/matching-admin";
 import ComparisonAdmin from "@/components/gems/comparison-admin";
+import PastPerformanceReportScreen from "@/components/gems/past-performance-report";
 
 // The GEMS screens against a stand-in API: what they show, what they hide
 // from someone who may only read, and exactly what they send. All data is
@@ -831,5 +832,129 @@ describe("compare screen", () => {
     expect(asked()).toBe(1);
     await user.click(screen.getByRole("button", { name: "Compare again" }));
     await waitFor(() => expect(asked()).toBe(2));
+  });
+});
+
+describe("past performance report", () => {
+  const PATH = "/api/gems/reports/past-performance";
+  const YEAR = new Date().getFullYear();
+  const average = (percent: number | null, counted: number, left_out = 0) => ({ percent, counted, left_out });
+  const REPORT = {
+    from: `${YEAR}-01-01`,
+    to: `${YEAR}-12-31`,
+    rows: [
+      {
+        id: EVENT, event_code: "2031-001", status_code: "scheduled", status_label: "Scheduled",
+        start_date: "2031-03-01", end_date: "2031-03-02", customer_id: "c-1", customer: "Example Agency",
+        description: "Sample Course", instructor_key: "g:7", instructor: "Ada Example", students: 12,
+        instructor_score: 4.5, overall_score: 4, score_base: 5,
+      },
+      {
+        id: "e-2", event_code: "2031-002", status_code: "tentative", status_label: "Tentative",
+        start_date: "2031-04-10", end_date: "2031-04-10", customer_id: "c-2", customer: "Another Office",
+        description: "Second Course", instructor_key: "u:u-1", instructor: "Ben Sample", students: null,
+        instructor_score: null, overall_score: null, score_base: null,
+      },
+    ],
+    summary: { events: 2, instructor: average(90, 1), overall: average(80, 1) },
+    customers: [{ value: "c-2", label: "Another Office" }, { value: "c-1", label: "Example Agency" }],
+    instructors: [{ value: "g:7", label: "Ada Example" }, { value: "u:u-1", label: "Ben Sample" }],
+  };
+  const show = (over: Record<string, unknown> = {}) => {
+    const sent = api({ [PATH]: { ...REPORT, ...over } });
+    render(<PastPerformanceReportScreen />);
+    return sent;
+  };
+  const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((c) => c.textContent);
+  /** The query of each request for the report, oldest first. */
+  const asked = () =>
+    vi.mocked(fetch).mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith(`${PATH}?`))
+      .map((url) => Object.fromEntries(new URLSearchParams(url.split("?")[1])));
+  const exportLink = () => screen.getByRole("link", { name: "Export to Excel" });
+
+  it("opens on the current calendar year and lists each event with its scores", async () => {
+    const sent = show();
+    expect(cells(await screen.findByRole("row", { name: /2031-001/ }))).toEqual([
+      "Scheduled", "2031-001", "Mar 1, 2031", "Mar 2, 2031", "Example Agency", "Sample Course", "Ada Example", "12", "4.5", "4", "5",
+    ]);
+    expect(cells(screen.getByRole("row", { name: /2031-002/ }))).toEqual([
+      "Tentative", "2031-002", "Apr 10, 2031", "Apr 10, 2031", "Another Office", "Second Course", "Ben Sample", "", "", "", "",
+    ]);
+    expect(screen.getByRole("link", { name: "2031-001" })).toHaveAttribute("href", `/gems/events/${EVENT}`);
+    expect(asked()).toEqual([{ from: `${YEAR}-01-01`, to: `${YEAR}-12-31` }]);
+    expect(screen.getByText("2 events")).toBeInTheDocument();
+    expect(screen.getByText("Average instructor score: 90% of base, over 1 event.")).toBeInTheDocument();
+    expect(screen.getByText("Average overall score: 80% of base, over 1 event.")).toBeInTheDocument();
+    expect(screen.queryByText(/left out/)).not.toBeInTheDocument();
+    expect(exportLink()).toHaveAttribute("href", `${PATH}?from=${YEAR}-01-01&to=${YEAR}-12-31&format=xlsx`);
+    // Reading a report writes nothing.
+    expect(sent).toEqual([]);
+  });
+
+  it("filters by customer, instructor and score, by id, and exports what is shown", async () => {
+    show();
+    const user = userEvent.setup();
+    await screen.findByRole("row", { name: /2031-001/ });
+    await user.selectOptions(screen.getByLabelText("Customer"), "c-2");
+    await user.selectOptions(screen.getByLabelText("Instructor"), "g:7");
+    await user.click(screen.getByLabelText("Only events with a score"));
+    const period = { from: `${YEAR}-01-01`, to: `${YEAR}-12-31` };
+    await waitFor(() => expect(asked().at(-1)).toEqual({ ...period, customer_id: "c-2", instructor: "g:7", scored: "true" }));
+    // No name goes into an address: the choices are sent by id.
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).join(" ")).not.toMatch(/Another|Ada|Example/);
+    expect(exportLink()).toHaveAttribute(
+      "href",
+      `${PATH}?from=${YEAR}-01-01&to=${YEAR}-12-31&customer_id=c-2&instructor=g%3A7&scored=true&format=xlsx`
+    );
+  });
+
+  it("clears the customer and instructor when the period changes", async () => {
+    show();
+    const user = userEvent.setup();
+    await screen.findByRole("row", { name: /2031-001/ });
+    await user.selectOptions(screen.getByLabelText("Customer"), "c-2");
+    await user.selectOptions(screen.getByLabelText("Instructor"), "g:7");
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: `${YEAR - 1}-01-01` } });
+    await waitFor(() => expect(asked().at(-1)).toEqual({ from: `${YEAR - 1}-01-01`, to: `${YEAR}-12-31` }));
+    expect(screen.getByLabelText("Customer")).toHaveValue("");
+    expect(screen.getByLabelText("Instructor")).toHaveValue("");
+  });
+
+  it("asks for nothing, and offers no export, for a period that ends before it starts", async () => {
+    show();
+    await screen.findByRole("row", { name: /2031-001/ });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2001-01-01" } });
+    expect(await screen.findByText("The end date cannot be before the start date.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Export to Excel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("row", { name: /2031-001/ })).not.toBeInTheDocument();
+    expect(asked()).toHaveLength(1);
+
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "" } });
+    expect(await screen.findByText("Choose a start and an end date.")).toBeInTheDocument();
+    expect(asked()).toHaveLength(1);
+  });
+
+  it("says how many scores an average left out, and why", async () => {
+    show({ summary: { events: 2, instructor: average(90, 1, 2), overall: average(null, 0, 1) } });
+    expect(await screen.findByText("Average instructor score: 90% of base, over 1 event. 2 left out.")).toBeInTheDocument();
+    expect(screen.getByText("No overall scores to average. 1 left out.")).toBeInTheDocument();
+    expect(screen.getByText(/A score is left out when it has no base, or is above its base\./)).toBeInTheDocument();
+  });
+
+  it("says so when the period has no events, and offers no export", async () => {
+    show({ rows: [], summary: { events: 0, instructor: average(null, 0), overall: average(null, 0) }, customers: [], instructors: [] });
+    expect(await screen.findByText("No training events found")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Export to Excel" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Average/)).not.toBeInTheDocument();
+  });
+
+  it("shows why when the report cannot be loaded", async () => {
+    api();
+    render(<PastPerformanceReportScreen />);
+    expect(await screen.findByText("Could not load the report")).toBeInTheDocument();
+    expect(screen.getByText("Not found")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Export to Excel" })).not.toBeInTheDocument();
   });
 });

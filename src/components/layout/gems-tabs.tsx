@@ -11,6 +11,7 @@ const RECORD_TABS = [
   { label: "Customers", href: "/gems/customers" },
   { label: "Locations", href: "/gems/locations" },
   { label: "Contacts", href: "/gems/contacts" },
+  { label: "Past Performance", href: "/gems/reports/past-performance" },
 ];
 const ADMIN_TABS = [
   { label: "Matching", href: "/gems/matching" },
