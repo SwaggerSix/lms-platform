@@ -16,14 +16,15 @@ import { emailCertificationCourses, type EnrollEmailOutcome } from "@/lib/certif
 import { newlyEnrolled, recordWaiting, stillWaiting } from "@/lib/certifications/unlock";
 
 /**
- * Admin → Certifications → Enroll: put people on the course(s) a
- * certification needs, in one step.
+ * Put people on the course(s) a certification needs, in one step. Used by
+ * Admin → Certifications → Enroll, and by managers from Assignments → Assign →
+ * Certification.
  *
  * - GET: the courses that would be assigned.
  * - POST { user_ids, due_date? }: enrol each person in each course and email
- *   them. People outside the admin's scope are skipped (super admin: anyone;
- *   an org admin: their organization; an admin without one: their direct
- *   reports). A course held back by a prerequisite is enrolled, and emailed
+ *   them. People outside the caller's scope are skipped (super admin:
+ *   anyone; an org admin: their organization; a manager, or an admin without
+ *   an organization: their direct reports). A course held back by a prerequisite is enrolled, and emailed
  *   about, when the learner finishes the earlier course (unlock.ts).
  *
  * Anyone but a super admin may only use courses licensed to their tenant.
@@ -72,7 +73,7 @@ async function loadCertification(service: Service, admin: Admin, request: NextRe
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await authorize("admin");
+  const auth = await authorize("admin", "manager");
   if (!auth.authorized) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const { id } = await params;
   const loaded = await loadCertification(createServiceClient(), auth.user, request, id);
@@ -139,7 +140,7 @@ async function enrollPerson(
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const auth = await authorize("admin");
+  const auth = await authorize("admin", "manager");
   if (!auth.authorized) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const rl = await rateLimit(`certification-enroll:${auth.user.id}`, 10, 60000);

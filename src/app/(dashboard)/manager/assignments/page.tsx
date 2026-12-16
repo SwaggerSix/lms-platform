@@ -3,9 +3,11 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
 import AssignmentsClient from "./assignments-client";
-import type { Assignment, Course, TeamMemberOption, PathOption } from "./assignments-client";
+import type { Assignment, Course, TeamMemberOption, PathOption, CertificationOption } from "./assignments-client";
 import { formatDuration } from "@/utils/format";
 import { assignScope } from "@/lib/enrollments/assign-scope";
+import { certificationCourseIds } from "@/lib/certifications/enroll";
+import { getTenantScope } from "@/lib/tenants/tenant-queries";
 
 export const metadata: Metadata = {
   title: "Assignments | LMS Platform",
@@ -169,6 +171,36 @@ export default async function AssignmentsPage() {
     courseCount: Array.isArray(p.items) ? p.items.length : 0,
   }));
 
+  // Certifications that can be assigned: active, every course still exists,
+  // and (for anyone but a super admin) every course is licensed to their
+  // tenant. Assigning one enrolls the member in its course(s); the API
+  // (POST /api/certifications/[id]/enroll) checks the same things again.
+  const { data: certsData } = await service
+    .from("certifications")
+    .select("id, name, course_id, award_requires_course_id, award_requires_course_ids")
+    .eq("status", "active")
+    .order("name", { ascending: true });
+  const certCourseIds = new Map<string, string[]>(
+    (certsData ?? []).map((c: any) => [c.id as string, certificationCourseIds(c)])
+  );
+  const neededIds = [...new Set([...certCourseIds.values()].flat())];
+  const certCourseTitles = new Map<string, string>();
+  if (neededIds.length > 0) {
+    const { data: titled } = await service.from("courses").select("id, title").in("id", neededIds);
+    for (const c of titled ?? []) certCourseTitles.set(c.id, c.title ?? "Untitled Course");
+  }
+  const tenant =
+    currentUser.role === "super_admin" ? null : await getTenantScope(currentUser.id, currentUser.role);
+  const certifications: CertificationOption[] = (certsData ?? [])
+    .map((c: any) => ({ id: c.id as string, name: (c.name as string) ?? "Untitled Certification", ids: certCourseIds.get(c.id) ?? [] }))
+    .filter(
+      (c) =>
+        c.ids.length > 0 &&
+        c.ids.every((cid) => certCourseTitles.has(cid)) &&
+        (!tenant || c.ids.every((cid) => tenant.courseIds.includes(cid)))
+    )
+    .map((c) => ({ id: c.id, name: c.name, courses: c.ids.map((cid) => certCourseTitles.get(cid) as string) }));
+
   // Who can be picked in the modal. A manager: their direct reports. A super
   // admin: anyone (nobody reports to them, so the list used to be empty). An
   // org admin: everyone in their organization.
@@ -198,6 +230,7 @@ export default async function AssignmentsPage() {
       courses={courses}
       teamMembers={teamMembers}
       paths={paths}
+      certifications={certifications}
     />
   );
 }
