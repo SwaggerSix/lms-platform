@@ -8,6 +8,8 @@
  * It keeps the rules of assigning a single course (POST /api/enrollments):
  * a course outside its availability window, or with a prerequisite the
  * learner hasn't met, is not enrolled; the caller is told which and why.
+ * A course held back by a prerequisite is marked `waiting`: it is enrolled
+ * later, when the learner finishes the earlier course (unlock.ts).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requiredCourseIds, type CourseRequirement } from "./requirements";
@@ -35,7 +37,7 @@ export interface CertCourse {
 export type CourseOutcome =
   | { courseId: string; title: string; result: "enrolled" }
   | { courseId: string; title: string; result: "already" }
-  | { courseId: string; title: string; result: "blocked"; reason: string }
+  | { courseId: string; title: string; result: "blocked"; reason: string; waiting?: boolean }
   | { courseId: string; title: string; result: "error" };
 
 interface Prerequisite {
@@ -84,10 +86,18 @@ export async function enrollInCertificationCourses(
   const courseIds = courses.map((c) => c.id);
   if (!courseIds.length) return [];
 
-  const { data: prereqRows } = await service
+  const failAll = () => courses.map((c) => ({ courseId: c.id, title: c.title, result: "error" as const }));
+
+  // If this can't be read, enroll no one: treating it as "no prerequisites"
+  // would let people past ones they haven't met.
+  const { data: prereqRows, error: prereqError } = await service
     .from("course_prerequisites")
     .select("course_id, prerequisite_course_id, requirement_type, min_score, prerequisite_course:courses!course_prerequisites_prerequisite_course_id_fkey(title)")
     .in("course_id", courseIds);
+  if (prereqError) {
+    console.error("Certification enroll: prerequisite lookup failed:", prereqError.message);
+    return failAll();
+  }
   const prereqs = (prereqRows ?? []) as Prerequisite[];
 
   const lookup = [...new Set([...courseIds, ...prereqs.map((p) => p.prerequisite_course_id)])];
@@ -98,7 +108,7 @@ export async function enrollInCertificationCourses(
     .in("course_id", lookup);
   if (heldError) {
     console.error("Certification enroll: enrollment lookup failed:", heldError.message);
-    return courses.map((c) => ({ courseId: c.id, title: c.title, result: "error" as const }));
+    return failAll();
   }
   const held = new Map<string, { status: string; score: number | null }>();
   for (const r of (heldRows ?? []) as { course_id: string; status: string; score: number | null }[]) {
@@ -109,18 +119,35 @@ export async function enrollInCertificationCourses(
   const out: CourseOutcome[] = [];
   for (const course of courses) {
     const base = { courseId: course.id, title: course.title };
-    if (held.has(course.id)) {
-      out.push({ ...base, result: "already" });
+    const mine = held.get(course.id);
+    if (mine) {
+      // An enrollment that failed or expired is not one they can use; saying
+      // "already enrolled" would hide that they are locked out.
+      if (mine.status === "failed" || mine.status === "expired") {
+        out.push({
+          ...base,
+          result: "blocked",
+          reason:
+            mine.status === "expired"
+              ? "Their earlier enrollment in this course expired"
+              : "Their earlier attempt at this course was failed",
+        });
+      } else {
+        out.push({ ...base, result: "already" });
+      }
       continue;
     }
-    const reason =
-      unavailable(course, now) ??
-      prereqs
-        .filter((p) => p.course_id === course.id)
-        .map((p) => unmet(p, held.get(p.prerequisite_course_id)))
-        .find(Boolean);
-    if (reason) {
-      out.push({ ...base, result: "blocked", reason });
+    const closed = unavailable(course, now);
+    if (closed) {
+      out.push({ ...base, result: "blocked", reason: closed });
+      continue;
+    }
+    const needs = prereqs
+      .filter((p) => p.course_id === course.id)
+      .map((p) => unmet(p, held.get(p.prerequisite_course_id)))
+      .find(Boolean);
+    if (needs) {
+      out.push({ ...base, result: "blocked", reason: needs, waiting: true });
       continue;
     }
 
@@ -178,4 +205,27 @@ export async function enrollInCertificationCourses(
     });
   }
   return out;
+}
+
+/**
+ * The courses of a certification, in its own order (e.g. MOS-100 before
+ * MOS-230). `missing` counts required courses that no longer exist.
+ */
+export async function loadCertificationCourses(
+  service: SupabaseClient,
+  cert: CourseRequirement & { course_id?: string | null }
+): Promise<{ courses: CertCourse[]; missing: number } | null> {
+  const ids = certificationCourseIds(cert);
+  if (!ids.length) return { courses: [], missing: 0 };
+  const { data, error } = await service
+    .from("courses")
+    .select("id, title, available_from, available_until")
+    .in("id", ids);
+  if (error) {
+    console.error("Certification enroll: course lookup failed:", error.message);
+    return null;
+  }
+  const byId = new Map(((data ?? []) as CertCourse[]).map((c) => [c.id, c]));
+  const courses = ids.map((cid) => byId.get(cid)).filter((c): c is CertCourse => !!c);
+  return { courses, missing: ids.length - courses.length };
 }

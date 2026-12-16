@@ -15,10 +15,14 @@ interface CourseOutcome {
   title: string;
   result: 'enrolled' | 'already' | 'blocked' | 'error';
   reason?: string;
+  /** Held back by a prerequisite: enrolled automatically once it is met. */
+  waiting?: boolean;
 }
 
+type EmailOutcome = 'emailed' | 'emailed_setup' | 'no_inbox' | 'failed';
+
 interface EnrollResponse {
-  results: { userId: string; name: string; courses: CourseOutcome[] }[];
+  results: { userId: string; name: string; courses: CourseOutcome[]; email?: EmailOutcome }[];
   enrolled: number;
   already: number;
   blocked: number;
@@ -38,8 +42,19 @@ const MAX_PEOPLE = 50;
 function outcomeText(c: CourseOutcome) {
   if (c.result === 'enrolled') return 'Enrolled';
   if (c.result === 'already') return 'Already enrolled';
-  if (c.result === 'blocked') return c.reason || 'Not enrolled';
-  return 'Could not enroll — try again';
+  if (c.result === 'blocked') {
+    const why = c.reason || 'Not enrolled';
+    return c.waiting ? `${why}. They will be enrolled and emailed when they have.` : why;
+  }
+  return 'Could not enroll. Try again.';
+}
+
+function emailText(e: EmailOutcome | undefined) {
+  if (e === 'emailed') return 'Emailed';
+  if (e === 'emailed_setup') return 'Emailed, with a link to set their password';
+  if (e === 'no_inbox') return 'Not emailed: this account has no email address';
+  if (e === 'failed') return 'The email could not be sent. Let them know yourself.';
+  return null;
 }
 
 /**
@@ -49,6 +64,7 @@ function outcomeText(c: CourseOutcome) {
  */
 export default function EnrollPanel({ certificationId, certificationName, isOpen, onClose }: EnrollPanelProps) {
   const [courses, setCourses] = useState<{ id: string; title: string }[] | null>(null);
+  const [missing, setMissing] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [matches, setMatches] = useState<Person[]>([]);
@@ -68,7 +84,10 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
         const body = await res.json().catch(() => ({}));
         if (cancelled) return;
         if (!res.ok) setLoadError(body.error || 'Could not load the courses');
-        else setCourses(body.courses ?? []);
+        else {
+          setCourses(body.courses ?? []);
+          setMissing(body.missing ?? 0);
+        }
       })
       .catch(() => {
         if (!cancelled) setLoadError('Could not load the courses');
@@ -138,7 +157,7 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
 
   const noCourses = courses !== null && courses.length === 0;
   const pickedNames = new Map(picked.map((p) => [p.id, p.name]));
-  const missing = done ? picked.filter((p) => !done.results.some((r) => r.userId === p.id)) : [];
+  const notMine = done ? picked.filter((p) => !done.results.some((r) => r.userId === p.id)) : [];
 
   return (
     <Modal
@@ -167,7 +186,7 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
             <button
               type="button"
               onClick={submit}
-              disabled={saving || picked.length === 0 || !courses || noCourses}
+              disabled={saving || picked.length === 0 || !courses || noCourses || missing > 0}
               className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 transition-colors disabled:opacity-50"
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -189,6 +208,9 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
             {done.results.map((r) => (
               <li key={r.userId} className="rounded-lg border border-gray-200 p-3">
                 <p className="text-sm font-medium text-gray-900">{r.name || pickedNames.get(r.userId)}</p>
+                {emailText(r.email) && (
+                  <p className={r.email === 'failed' ? 'text-xs text-amber-800' : 'text-xs text-gray-500'}>{emailText(r.email)}</p>
+                )}
                 <ul className="mt-2 space-y-1">
                   {r.courses.map((c) => {
                     const ok = c.result === 'enrolled' || c.result === 'already';
@@ -209,9 +231,9 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
               </li>
             ))}
           </ul>
-          {missing.length > 0 && (
+          {notMine.length > 0 && (
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              Not enrolled, because they are outside the people you can assign to: {missing.map((p) => p.name).join(', ')}
+              Not enrolled, because they are outside the people you can assign to: {notMine.map((p) => p.name).join(', ')}
             </p>
           )}
         </div>
@@ -238,8 +260,15 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
                 ))}
               </ul>
             )}
+            {missing > 0 && (
+              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                {missing === 1 ? 'A course' : `${missing} courses`} this certification needs no longer {missing === 1 ? 'exists' : 'exist'}.
+                Fix the certification&apos;s courses before enrolling anyone.
+              </p>
+            )}
             <p className="mt-2 text-xs text-gray-500">
-              The certificate follows once they finish. A course is left out for anyone who has not met its prerequisites.
+              Each person is emailed. A course with a prerequisite they have not met is held back: they are enrolled in
+              it, and emailed, when they finish the earlier course.
             </p>
           </div>
 

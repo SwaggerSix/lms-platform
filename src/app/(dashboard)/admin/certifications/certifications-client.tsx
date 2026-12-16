@@ -42,6 +42,8 @@ export interface CertificationItem {
   retired?: boolean;
   /** Has a course people can be enrolled in (Enroll). */
   canEnroll?: boolean;
+  /** Required courses that no longer exist. */
+  missingCourses?: number;
 }
 
 interface CertificationsClientProps {
@@ -252,6 +254,11 @@ export default function CertificationsClient({ certifications: initialCerts }: C
                   <span className="font-medium text-primary-600">{cert.linkedCourse}</span>
                 </span>
               </div>
+              {(cert.missingCourses ?? 0) > 0 && (
+                <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                  {cert.missingCourses === 1 ? 'A course' : `${cert.missingCourses} courses`} this certification needs no longer {cert.missingCourses === 1 ? 'exists' : 'exist'}.
+                </p>
+              )}
 
               {/* Stats */}
               <div className="mt-5 grid grid-cols-3 gap-3">
