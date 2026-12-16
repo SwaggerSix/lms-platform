@@ -171,7 +171,8 @@ export default async function AssignmentsPage() {
     courseCount: Array.isArray(p.items) ? p.items.length : 0,
   }));
 
-  // Certifications that can be assigned: active, every course still exists,
+  // Certifications that can be assigned: active, every course exists and is
+  // published (as in the course list above),
   // and (for anyone but a super admin) every course is licensed to their
   // tenant. Assigning one enrolls the member in its course(s); the API
   // (POST /api/certifications/[id]/enroll) checks the same things again.
@@ -186,7 +187,11 @@ export default async function AssignmentsPage() {
   const neededIds = [...new Set([...certCourseIds.values()].flat())];
   const certCourseTitles = new Map<string, string>();
   if (neededIds.length > 0) {
-    const { data: titled } = await service.from("courses").select("id, title").in("id", neededIds);
+    const { data: titled } = await service
+      .from("courses")
+      .select("id, title")
+      .in("id", neededIds)
+      .eq("status", "published");
     for (const c of titled ?? []) certCourseTitles.set(c.id, c.title ?? "Untitled Course");
   }
   const tenant =

@@ -69,7 +69,7 @@ async function loadCertification(service: Service, admin: Admin, request: NextRe
       return fail("This certification's courses are not available to your organization", 403);
     }
   }
-  return { cert, courses: loaded.courses, missing: loaded.missing } as const;
+  return { cert, courses: loaded.courses, missing: loaded.missing, unpublished: loaded.unpublished } as const;
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -83,6 +83,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     courses: loaded.courses.map((c) => ({ id: c.id, title: c.title })),
     // Required courses that no longer exist; Enroll is refused while any are.
     missing: loaded.missing,
+    // Required courses that are a draft or archived; Enroll is refused while any are.
+    unpublished: loaded.unpublished,
   });
 }
 
@@ -169,6 +171,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // Enrolling in the rest would leave people unable to ever qualify.
     return NextResponse.json(
       { error: "A course this certification needs no longer exists. Fix the certification's courses first." },
+      { status: 400 }
+    );
+  }
+  if (loaded.unpublished.length > 0) {
+    // Learners can't open a course that isn't published.
+    return NextResponse.json(
+      { error: `Not published yet: ${loaded.unpublished.join(", ")}. Publish ${loaded.unpublished.length === 1 ? "it" : "them"} first.` },
       { status: 400 }
     );
   }

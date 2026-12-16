@@ -70,6 +70,8 @@ interface CertOutcome {
   courseId: string;
   title: string;
   result: "enrolled" | "already" | "blocked" | "error";
+  /** The new enrollment, when result is "enrolled". */
+  enrollmentId?: string;
   reason?: string;
   waiting?: boolean;
 }
@@ -342,7 +344,8 @@ export default function AssignmentsClient({
         return r.courses
           .filter((c) => c.result === "enrolled")
           .map((c) => ({
-            id: crypto.randomUUID(),
+            // The enrollment's own id, so the row's actions act on it.
+            id: c.enrollmentId || crypto.randomUUID(),
             courseName: c.title,
             assignedTo: name,
             assignedToUserId: r.userId,

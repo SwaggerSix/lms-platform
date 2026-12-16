@@ -65,6 +65,7 @@ function emailText(e: EmailOutcome | undefined) {
 export default function EnrollPanel({ certificationId, certificationName, isOpen, onClose }: EnrollPanelProps) {
   const [courses, setCourses] = useState<{ id: string; title: string }[] | null>(null);
   const [missing, setMissing] = useState(0);
+  const [unpublished, setUnpublished] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [matches, setMatches] = useState<Person[]>([]);
@@ -87,6 +88,7 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
         else {
           setCourses(body.courses ?? []);
           setMissing(body.missing ?? 0);
+          setUnpublished(body.unpublished ?? []);
         }
       })
       .catch(() => {
@@ -186,7 +188,7 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
             <button
               type="button"
               onClick={submit}
-              disabled={saving || picked.length === 0 || !courses || noCourses || missing > 0}
+              disabled={saving || picked.length === 0 || !courses || noCourses || missing > 0 || unpublished.length > 0}
               className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 transition-colors disabled:opacity-50"
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -264,6 +266,12 @@ export default function EnrollPanel({ certificationId, certificationName, isOpen
               <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
                 {missing === 1 ? 'A course' : `${missing} courses`} this certification needs no longer {missing === 1 ? 'exists' : 'exist'}.
                 Fix the certification&apos;s courses before enrolling anyone.
+              </p>
+            )}
+            {unpublished.length > 0 && (
+              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                Not published yet: {unpublished.join(', ')}. Learners can&apos;t open a course until it is published, so
+                publish {unpublished.length === 1 ? 'it' : 'them'} before enrolling anyone.
               </p>
             )}
             <p className="mt-2 text-xs text-gray-500">

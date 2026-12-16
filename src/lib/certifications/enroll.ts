@@ -8,6 +8,8 @@
  * It keeps the rules of assigning a single course (POST /api/enrollments):
  * a course outside its availability window, or with a prerequisite the
  * learner hasn't met, is not enrolled; the caller is told which and why.
+ * Nobody is enrolled while a course isn't published: the callers check
+ * `unpublished` from loadCertificationCourses first.
  * A course held back by a prerequisite is marked `waiting`: it is enrolled
  * later, when the learner finishes the earlier course (unlock.ts).
  */
@@ -30,12 +32,14 @@ export function certificationCourseIds(cert: CourseRequirement & { course_id?: s
 export interface CertCourse {
   id: string;
   title: string;
+  /** draft, published or archived. Learners can only open a published course. */
+  status?: string | null;
   available_from: string | null;
   available_until: string | null;
 }
 
 export type CourseOutcome =
-  | { courseId: string; title: string; result: "enrolled" }
+  | { courseId: string; title: string; result: "enrolled"; enrollmentId: string }
   | { courseId: string; title: string; result: "already" }
   | { courseId: string; title: string; result: "blocked"; reason: string; waiting?: boolean }
   | { courseId: string; title: string; result: "error" };
@@ -176,7 +180,7 @@ export async function enrollInCertificationCourses(
     }
     // A later course in this list may need enrollment in this one.
     held.set(course.id, { status: "enrolled", score: null });
-    out.push({ ...base, result: "enrolled" });
+    out.push({ ...base, result: "enrolled", enrollmentId: row.id as string });
 
     // Same follow-ups as a single assignment; none of them undo the enrollment.
     try {
@@ -209,17 +213,18 @@ export async function enrollInCertificationCourses(
 
 /**
  * The courses of a certification, in its own order (e.g. MOS-100 before
- * MOS-230). `missing` counts required courses that no longer exist.
+ * MOS-230). `missing` counts required courses that no longer exist;
+ * `unpublished` names those that exist but are a draft or archived.
  */
 export async function loadCertificationCourses(
   service: SupabaseClient,
   cert: CourseRequirement & { course_id?: string | null }
-): Promise<{ courses: CertCourse[]; missing: number } | null> {
+): Promise<{ courses: CertCourse[]; missing: number; unpublished: string[] } | null> {
   const ids = certificationCourseIds(cert);
-  if (!ids.length) return { courses: [], missing: 0 };
+  if (!ids.length) return { courses: [], missing: 0, unpublished: [] };
   const { data, error } = await service
     .from("courses")
-    .select("id, title, available_from, available_until")
+    .select("id, title, status, available_from, available_until")
     .in("id", ids);
   if (error) {
     console.error("Certification enroll: course lookup failed:", error.message);
@@ -227,5 +232,9 @@ export async function loadCertificationCourses(
   }
   const byId = new Map(((data ?? []) as CertCourse[]).map((c) => [c.id, c]));
   const courses = ids.map((cid) => byId.get(cid)).filter((c): c is CertCourse => !!c);
-  return { courses, missing: ids.length - courses.length };
+  return {
+    courses,
+    missing: ids.length - courses.length,
+    unpublished: courses.filter((c) => c.status !== "published").map((c) => c.title),
+  };
 }

@@ -22,7 +22,7 @@ let prerequisites: Record<string, unknown>[];
 let enrollments: { user_id: string; course_id: string; status: string; score: number | null }[];
 let inserted: Record<string, unknown>[];
 let requests: { id: string; certification_id: string; user_id: string; assigned_by: string; due_date: string | null; fulfilled_at: string | null }[];
-let courseRows: { id: string; title: string; available_from: null; available_until: null }[];
+let courseRows: { id: string; title: string; status: string; available_from: null; available_until: null }[];
 let prerequisiteError: { message: string } | null;
 let tenantCourseIds: string[] | null;
 let neverSignedIn: boolean;
@@ -148,8 +148,8 @@ beforeEach(() => {
   inserted = [];
   requests = [];
   courseRows = [
-    { id: C1, title: "MOS-100", available_from: null, available_until: null },
-    { id: C2, title: "MOS-230", available_from: null, available_until: null },
+    { id: C1, title: "MOS-100", status: "published", available_from: null, available_until: null },
+    { id: C2, title: "MOS-230", status: "published", available_from: null, available_until: null },
   ];
   prerequisiteError = null;
   tenantCourseIds = null;
@@ -283,6 +283,21 @@ describe("/api/certifications/[id]/enroll", () => {
     expect(got.missing).toBe(1);
     expect((await enroll({ user_ids: [A] })).status).toBe(400);
     expect(inserted).toHaveLength(0);
+  });
+
+  it("refuses while a required course is not published", async () => {
+    courseRows[1].status = "draft";
+    const got = await (await GET(new NextRequest(`http://localhost/api/certifications/${CERT}/enroll`), params)).json();
+    expect(got.unpublished).toEqual(["MOS-230"]);
+    const res = await enroll({ user_ids: [A] });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain("MOS-230");
+    expect(inserted).toHaveLength(0);
+  });
+
+  it("returns each new enrollment's id", async () => {
+    const body = await (await enroll({ user_ids: [A] })).json();
+    expect(body.results[0].courses.map((c: { enrollmentId?: string }) => c.enrollmentId)).toEqual(["enr-1", "enr-2"]);
   });
 
   it("keeps a client admin to the courses their tenant is licensed for", async () => {

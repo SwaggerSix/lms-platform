@@ -64,6 +64,9 @@ export async function unlockCertificationCourses(
       if (!cert || cert.status !== "active") continue;
       const loaded = await loadCertificationCourses(service, cert);
       if (!loaded || !loaded.courses.length) continue;
+      // A course was unpublished since they were enrolled. Leave the request
+      // open: a later completion tries again once it is published.
+      if (loaded.unpublished.length) continue;
 
       const outcomes = await enrollInCertificationCourses(service, {
         userId: opts.userId,
