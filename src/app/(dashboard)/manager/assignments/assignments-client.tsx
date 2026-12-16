@@ -16,6 +16,7 @@ import {
   Trash2,
   CalendarPlus,
   Route,
+  Award,
 } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { formatDate, formatPercent } from "@/utils/format";
@@ -58,11 +59,27 @@ export interface PathOption {
   courseCount: number;
 }
 
+export interface CertificationOption {
+  id: string;
+  name: string;
+  /** Titles of the course(s) the certification needs, in order. */
+  courses: string[];
+}
+
+interface CertOutcome {
+  courseId: string;
+  title: string;
+  result: "enrolled" | "already" | "blocked" | "error";
+  reason?: string;
+  waiting?: boolean;
+}
+
 interface AssignmentsClientProps {
   assignments: Assignment[];
   courses: Course[];
   teamMembers: TeamMemberOption[];
   paths: PathOption[];
+  certifications?: CertificationOption[];
   /** The list is every learner the viewer may assign to (an admin), not just their direct reports. */
   anyone?: boolean;
 }
@@ -84,6 +101,7 @@ export default function AssignmentsClient({
   courses,
   teamMembers,
   paths,
+  certifications = [],
   anyone = false,
 }: AssignmentsClientProps) {
   const [memberSearch, setMemberSearch] = useState("");
@@ -96,7 +114,9 @@ export default function AssignmentsClient({
   const [showBulkActions, setShowBulkActions] = useState(false);
 
   // Modal form state
-  const [assignType, setAssignType] = useState<"course" | "path">("course");
+  const [assignType, setAssignType] = useState<"course" | "path" | "certification">("course");
+  const [certSearch, setCertSearch] = useState("");
+  const [selectedCert, setSelectedCert] = useState<string>("");
   const [courseSearch, setCourseSearch] = useState("");
   const [selectedCourse, setSelectedCourse] = useState<string>("");
   const [pathSearch, setPathSearch] = useState("");
@@ -121,6 +141,13 @@ export default function AssignmentsClient({
   const filteredPaths = paths.filter((p) =>
     p.name.toLowerCase().includes(pathSearch.toLowerCase())
   );
+
+  const filteredCerts = certifications.filter((c) =>
+    c.name.toLowerCase().includes(certSearch.toLowerCase())
+  );
+  // What is picked, whichever kind is being assigned.
+  const selectedTarget =
+    assignType === "path" ? selectedPath : assignType === "certification" ? selectedCert : selectedCourse;
 
   const tabCounts = {
     active: localAssignments.filter((a) => a.status === "active").length,
@@ -286,13 +313,71 @@ export default function AssignmentsClient({
     setSelectedCourse("");
     setPathSearch("");
     setSelectedPath("");
+    setCertSearch("");
+    setSelectedCert("");
     setSelectedMembers([]);
     setDueDate("");
     setPriority("medium");
     setNotes("");
   };
 
+  // A certification is assigned by enrolling each member in its course(s),
+  // in one request. Courses they already have, or whose prerequisite they
+  // haven't met, are not new assignments; say how many of each.
+  const handleAssignCertification = async () => {
+    if (!selectedCert || selectedMembers.length === 0 || !dueDate) return;
+    setAssigning(true);
+    try {
+      const res = await fetch(`/api/certifications/${selectedCert}/enroll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_ids: selectedMembers, due_date: dueDate }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Failed to assign");
+
+      const results: { userId: string; name: string; courses: CertOutcome[] }[] = body.results ?? [];
+      const added: Assignment[] = results.flatMap((r) => {
+        const name = teamMembers.find((m) => m.id === r.userId)?.name || r.name;
+        return r.courses
+          .filter((c) => c.result === "enrolled")
+          .map((c) => ({
+            id: crypto.randomUUID(),
+            courseName: c.title,
+            assignedTo: name,
+            assignedToUserId: r.userId,
+            assignedToAvatar: name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase(),
+            assignedDate: new Date().toISOString().split("T")[0],
+            dueDate,
+            status: "active" as const,
+            progress: 0,
+            priority: priority as "high" | "medium" | "low",
+          }));
+      });
+      setLocalAssignments((prev) => [...prev, ...added]);
+
+      const all = results.flatMap((r) => r.courses);
+      const waiting = all.filter((c) => c.result === "blocked" && c.waiting).length;
+      const notEnrolled = all.filter((c) => (c.result === "blocked" && !c.waiting) || c.result === "error").length;
+      const parts = [`${body.enrolled ?? 0} course enrollment(s) made`];
+      if (body.already) parts.push(`${body.already} already enrolled`);
+      if (waiting) parts.push(`${waiting} will open when the earlier course is finished`);
+      if (notEnrolled) parts.push(`${notEnrolled} could not be enrolled`);
+      if (body.skipped) parts.push(`${body.skipped} member(s) skipped`);
+      const summary = `${parts.join(". ")}.`;
+      if (notEnrolled || body.skipped) toast.error(summary);
+      else toast.success(summary);
+      resetModal();
+    } catch (error) {
+      console.error("Certification assignment failed:", error);
+      toast.error(error instanceof Error ? error.message : "Failed to assign");
+    } finally {
+      setAssigning(false);
+    }
+  };
+
   const handleAssign = async () => {
+    if (assignType === "certification") return handleAssignCertification();
     const isPath = assignType === "path";
     const selectedId = isPath ? selectedPath : selectedCourse;
     if (!selectedId || selectedMembers.length === 0 || !dueDate) return;
@@ -629,7 +714,13 @@ export default function AssignmentsClient({
         <Modal
           isOpen
           onClose={resetModal}
-          title={assignType === "path" ? "Assign Learning Path" : "Assign Course"}
+          title={
+            assignType === "path"
+              ? "Assign Learning Path"
+              : assignType === "certification"
+                ? "Assign Certification"
+                : "Assign Course"
+          }
           size="md"
           footer={
             <>
@@ -639,14 +730,14 @@ export default function AssignmentsClient({
               <button
                 onClick={handleAssign}
                 disabled={
-                  !(assignType === "path" ? selectedPath : selectedCourse) ||
+                  !selectedTarget ||
                   selectedMembers.length === 0 ||
                   !dueDate ||
                   assigning
                 }
                 className={cn(
                   "rounded-lg px-4 py-2 text-sm font-semibold text-white transition-colors",
-                  (assignType === "path" ? selectedPath : selectedCourse) &&
+                  selectedTarget &&
                     selectedMembers.length > 0 &&
                     dueDate &&
                     !assigning
@@ -658,15 +749,17 @@ export default function AssignmentsClient({
                   ? "Assigning..."
                   : assignType === "path"
                     ? "Assign Path"
-                    : "Assign Course"}
+                    : assignType === "certification"
+                      ? "Assign Certification"
+                      : "Assign Course"}
               </button>
             </>
           }
         >
             <div className="space-y-5">
-              {/* What to assign: course or learning path */}
-              <div className="grid grid-cols-2 gap-2 rounded-lg bg-gray-100 p-1">
-                {(["course", "path"] as const).map((t) => (
+              {/* What to assign: course, learning path or certification */}
+              <div className="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1">
+                {(["course", "path", "certification"] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -678,7 +771,7 @@ export default function AssignmentsClient({
                         : "text-gray-600 hover:text-gray-900"
                     )}
                   >
-                    {t === "course" ? "Course" : "Learning Path"}
+                    {t === "course" ? "Course" : t === "path" ? "Learning Path" : "Certification"}
                   </button>
                 ))}
               </div>
@@ -782,6 +875,62 @@ export default function AssignmentsClient({
                 <p className="mt-1.5 text-xs text-gray-500">
                   Assigning a path enrolls the member in the path and all of its
                   courses.
+                </p>
+              </div>
+              )}
+
+              {/* Select Certification */}
+              {assignType === "certification" && (
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                  Select Certification
+                </label>
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    placeholder="Search certifications..."
+                    value={certSearch}
+                    onChange={(e) => setCertSearch(e.target.value)}
+                    className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-10 pr-4 text-sm text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+                  />
+                </div>
+                <div className="mt-2 max-h-36 overflow-y-auto rounded-lg border border-gray-200">
+                  {filteredCerts.length === 0 ? (
+                    <p className="px-3 py-4 text-center text-sm text-gray-500">
+                      No certifications available to assign.
+                    </p>
+                  ) : (
+                    filteredCerts.map((cert) => (
+                      <button
+                        key={cert.id}
+                        onClick={() => setSelectedCert(cert.id)}
+                        className={cn(
+                          "flex w-full items-center justify-between px-3 py-2 text-left text-sm transition-colors hover:bg-gray-50",
+                          selectedCert === cert.id && "bg-primary-50 text-primary-700"
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-primary-50 text-primary-600">
+                            <Award className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-medium">{cert.name}</p>
+                            <p className="text-xs text-gray-500">{cert.courses.join(", ")}</p>
+                          </div>
+                        </div>
+                        {selectedCert === cert.id && (
+                          <CheckCircle2 className="h-4 w-4 text-primary-600" />
+                        )}
+                      </button>
+                    ))
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-gray-500">
+                  Assigning a certification enrolls the member in the course(s) it
+                  needs and emails them. A course with a prerequisite they have
+                  not met opens, with another email, when they finish the earlier
+                  course. The certificate follows once they finish.
                 </p>
               </div>
               )}

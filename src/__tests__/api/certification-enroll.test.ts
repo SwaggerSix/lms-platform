@@ -38,7 +38,7 @@ function resolve(table: string, ops: Op[]) {
   }
   if (table === "users") {
     const all = [
-      { id: A, first_name: "Ann", last_name: "Lee", email: "a@example.com", auth_id: "auth-a", login_id: null, organization_id: "org-1", manager_id: null },
+      { id: A, first_name: "Ann", last_name: "Lee", email: "a@example.com", auth_id: "auth-a", login_id: null, organization_id: "org-1", manager_id: "mgr-1" },
       { id: B, first_name: "Ben", last_name: "Roy", email: null, auth_id: "auth-b", login_id: "ben01", organization_id: "org-2", manager_id: null },
     ];
     if (eqv("id")) return { data: all.find((u) => u.id === eqv("id")) ?? null, error: null };
@@ -91,8 +91,9 @@ function query(table: string) {
   return q;
 }
 
+const authorize = vi.fn(async (..._roles: string[]) => ({ authorized: true, user: admin }));
 vi.mock("@/lib/auth/authorize", () => ({
-  authorize: async () => ({ authorized: true, user: admin }),
+  authorize: (...roles: string[]) => authorize(...roles),
 }));
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({ from: (t: string) => query(t) }),
@@ -233,6 +234,17 @@ describe("/api/certifications/[id]/enroll", () => {
     const body = await (await enroll({ user_ids: [A, B] })).json();
     expect(body).toMatchObject({ enrolled: 2, skipped: 1 });
     expect(inserted.every((r) => r.user_id === A)).toBe(true);
+  });
+
+  it("lets a manager enroll their direct reports, and no one else", async () => {
+    admin = { id: "mgr-1", role: "manager", organization_id: "org-2" };
+    const res = await enroll({ user_ids: [A, B] });
+    expect(authorize).toHaveBeenLastCalledWith("admin", "manager");
+    expect(await res.json()).toMatchObject({ enrolled: 2, skipped: 1 });
+    expect(inserted.every((r) => r.user_id === A && r.assigned_by === "mgr-1")).toBe(true);
+
+    // Ben is in the manager's organization but does not report to them.
+    expect((await enroll({ user_ids: [B] })).status).toBe(403);
   });
 
   it("refuses when nobody picked is in scope", async () => {
