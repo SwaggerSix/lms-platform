@@ -43,6 +43,16 @@ export default async function CertificationsPage() {
     .select('*, completion_course:courses!course_id(title), award_course:courses!award_requires_course_id(title), recertification_course:courses!recertification_course_id(title), recertification_path:learning_paths!recertification_path_id(title)')
     .order('created_at', { ascending: false });
 
+  // A credential that needs several courses lists them in
+  // award_requires_course_ids, which has no foreign key to embed: look the
+  // titles up here so its card can name them.
+  const manyIds = [...new Set((rows ?? []).flatMap((r: any) => (r.award_requires_course_ids ?? []) as string[]))];
+  const titleById = new Map<string, string>();
+  if (manyIds.length > 0) {
+    const { data: titled } = await service.from('courses').select('id, title').in('id', manyIds);
+    for (const c of titled ?? []) titleById.set(c.id, c.title);
+  }
+
   // Fetch user_certifications status counts grouped by certification_id
   const { data: statusRows } = await service
     .from('user_certifications')
@@ -98,9 +108,12 @@ export default async function CertificationsPage() {
     }
 
     // Determine linked course or path name
+    const needed = requiredCourseIds(row);
+    const neededTitles = needed.map((cid) => titleById.get(cid)).filter(Boolean);
     const linkedCourse =
       (row as any).completion_course?.title ??
       (row as any).award_course?.title ??
+      (neededTitles.length > 0 ? neededTitles.join(', ') : undefined) ??
       (row as any).recertification_course?.title ??
       (row as any).recertification_path?.title ??
       'None';
@@ -119,7 +132,9 @@ export default async function CertificationsPage() {
       color: row.status !== 'active' ? 'from-gray-400 to-gray-500' : GRADIENTS[index % GRADIENTS.length],
       kind: row.course_id ? 'course' : 'award',
       retired: row.status !== 'active',
-      canEnroll: requiredCourseIds(row).length > 0 || !!row.course_id,
+      canEnroll: needed.length > 0 || !!row.course_id,
+      // A course the credential needs that no longer exists (ids listed, no such course).
+      missingCourses: (row.award_requires_course_ids ?? []).length > 0 ? needed.length - neededTitles.length : 0,
     };
   });
 

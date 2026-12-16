@@ -8,6 +8,8 @@ import { trackLearningEvent } from "@/lib/ai/track-event";
 import { createEvaluationAssignments } from "@/lib/evaluations/create-assignments";
 import { getVersionSnapshotStructure } from "@/lib/courses/versioning";
 import { issueCourseCompletionCertificates } from "@/lib/certifications/issue";
+import { unlockCertificationCourses } from "@/lib/certifications/unlock";
+import { appBaseUrl } from "@/lib/users/set-password-link";
 
 export async function PATCH(request: NextRequest) {
   const supabase = await createClient();
@@ -227,6 +229,14 @@ export async function PATCH(request: NextRequest) {
           } catch {
             // A certificate failure must not block completion
           }
+
+          // Someone enrolled through Admin → Certifications → Enroll may have
+          // a course held back until this one was finished: open it and email
+          // them. Never throws.
+          await unlockCertificationCourses(service, {
+            userId: profile.id,
+            base: appBaseUrl(request.url),
+          });
 
           // Award bonus points for course completion, per the configured rule.
           // Service client required — see the RLS note on the lesson award above.
