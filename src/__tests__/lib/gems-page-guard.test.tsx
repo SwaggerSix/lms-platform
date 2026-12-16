@@ -62,6 +62,7 @@ describe("GEMS tab bar", () => {
     await renderTabs(["gems.schedule"]);
     expect(await screen.findByRole("link", { name: "Customers" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Calendar" })).toHaveAttribute("href", "/gems/calendar");
+    expect(screen.getByRole("link", { name: "Past Performance" })).toHaveAttribute("href", "/gems/reports/past-performance");
     expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Import" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Matching" })).not.toBeInTheDocument();
@@ -76,6 +77,8 @@ describe("GEMS tab bar", () => {
     expect(screen.getByRole("link", { name: "Compare" })).toHaveAttribute("href", "/gems/comparison");
     expect(screen.queryByRole("link", { name: "Training Events" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Calendar" })).not.toBeInTheDocument();
+    // The report is made of records, which administering GEMS alone does not open.
+    expect(screen.queryByRole("link", { name: "Past Performance" })).not.toBeInTheDocument();
   });
 
   it("shows no tabs to someone with no GEMS permission", async () => {
