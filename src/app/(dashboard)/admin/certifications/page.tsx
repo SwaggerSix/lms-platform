@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server';
 import CertificationsClient, { type CertificationItem } from './certifications-client';
 import { createServiceClient } from "@/lib/supabase/service";
 import { expiringSoon } from '@/lib/certifications/status';
+import { requiredCourseIds } from '@/lib/certifications/requirements';
 
 const GRADIENTS = [
   'from-green-500 to-emerald-600',
@@ -118,6 +119,7 @@ export default async function CertificationsPage() {
       color: row.status !== 'active' ? 'from-gray-400 to-gray-500' : GRADIENTS[index % GRADIENTS.length],
       kind: row.course_id ? 'course' : 'award',
       retired: row.status !== 'active',
+      canEnroll: requiredCourseIds(row).length > 0 || !!row.course_id,
     };
   });
 
