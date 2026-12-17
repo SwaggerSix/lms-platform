@@ -28,7 +28,7 @@ Functional surface, by weight:
 
 **GEMS does *not* have** (so these are net-new, not ports): QuickBooks, email, scheduled jobs, enforced roles, a per-attendee roster API, server-side money recalculation.
 
-**Glossary.** AMCI = legacy project/brand name (same system as GGS/GEMS). VTA Fee = the Specialty Materials cost row. PSS = Printing + Shipping + Specialty. **"CAR Report" is undefined anywhere in GEMS code** — business shorthand, likely the Calendar Report; confirm (§H).
+**Glossary.** AMCI = legacy project/brand name (same system as GGS/GEMS). **VTA Fee = Virtual Technical Assistant fee** (GEMS's `SpecialtyMat` line — a virtual assistant supporting the class, not materials). PSS = Printing + Shipping + Specialty. **CAR = Course Attendance Report**, completed only for VAAA classes — a per-class attendance report the LMS can already produce from its own attendance data (see §G Phase 4).
 
 ---
 
@@ -147,11 +147,11 @@ Per the §E decision — **replace GEMS, finance LMS-owned.** Operational cleanu
 - Server-side recalculation (improvement over GEMS's snapshotting).
 
 **Phase 3c — contract-management link + instructor pay** *(boundary resolved in §F)*
-- Consume `contract-management`'s `project_code` read-API for live funding/invoice status; surface invoice number, invoiced-to-date and available funds on the event (read-only). No AR-invoice store in the LMS.
+- Consume `contract-management`'s `project_code` read-API for live funding/invoice status; surface invoice number, invoiced-to-date and available funds on the event (read-only). No AR-invoice store in the LMS. **Spec: `docs/GEMS-CONTRACT-MANAGEMENT-READ-API.md`.**
 - Instructor pay (AP) built natively in the LMS. Whether instructor-pay vendor bills are pushed to QuickBooks (and through which pipe) is the one residual decision — see §H item 5.
 
 **Phase 4 — Reports**
-- **Past Performance first** (low effort — data mostly present once scores are promoted): add a dataset to the report registry; ride existing export + scheduling.
+- **Past Performance** and the **Course Attendance Report (CAR)** first — both low effort, because the data is already in the LMS (scores on the event; attendance in `ilt_roster_entries` / `gems_event_class_sessions`). CAR is a per-class attendance report scoped to **VAAA classes**. Add each as a dataset to the report registry; ride existing export + scheduling.
 - Then accounting/billing reports (Calendar/AR/Expected+Actual Accounting/Instructor Fees/CPO) once finance data exists; rebuild the GEMS Excel exports as LMS reports.
 
 **Phase 5 (if cutover) — GEMS event ownership migration**
@@ -167,8 +167,8 @@ These cannot be inferred from code; GEMS is self-contradictory on each:
 
 1. **Canonical expense-total formula.** Legacy has three disagreeing versions over whether Local/75% M&IE and the instructor fee count in totals. Pick one.
 2. **Expected-profit formula.** Two formulas depending on a "Travel Billed" flag, with different revenue bases, denominators, and treatment of CC-fee/Adjustment. Pick one.
-3. **"CAR Report."** Undefined in code. What is it? (Likely the Calendar Report.)
-4. **VTA Fee.** Code says "I don't know what a VTA fee is." Confirm it = Specialty Materials and define it.
+3. ~~CAR Report~~ — **DECIDED: Course Attendance Report**, completed only for VAAA classes. Buildable now from LMS attendance data (`ilt_roster_entries` / `gems_event_class_sessions`), scoped to VAAA; added to Phase 4.
+4. ~~VTA Fee~~ — **DECIDED: Virtual Technical Assistant fee** (a virtual assistant supporting the class). It is the `gems_event_expense_lines.specialty_vta` line; its migration comment still says "Specialty Materials" and should be corrected in the next finance migration.
 5. ~~Invoicing/PO model~~ — **MOSTLY DECIDED (§F): POs, task orders, available funds and customer (AR) invoicing are `contract-management`'s; the LMS references them by `project_code`.** Residual: (a) provision the LMS as a consumer of `contract-management`'s read-API (a new secret + a small read route there), and (b) decide whether LMS instructor-pay (AP) vendor bills are pushed to QuickBooks.
 6. **Roster source of truth.** Keep SharePoint rosters (works today) or invest in capturing GEMS's unconfirmed roster endpoint?
 7. ~~System of record / cutover~~ — **DECIDED: replace GEMS; the LMS takes over event creation + code generation (§E, Phase 5).**
