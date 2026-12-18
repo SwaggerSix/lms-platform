@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { assignScope, canEnrolOthers, selfEnrolBlocked } from "@/lib/enrollments/assign-scope";
+import { assignScope, assignSoldBlocked, canEnrolOthers, selfEnrolBlocked } from "@/lib/enrollments/assign-scope";
 
 describe("who can be picked on Assign Course", () => {
   it("a super admin can pick anyone", () => {
@@ -23,5 +23,13 @@ describe("who can be picked on Assign Course", () => {
     expect(selfEnrolBlocked("assigned", "manager")).toBe(false);
     expect(selfEnrolBlocked("open", "learner")).toBe(false);
     expect(selfEnrolBlocked("approval", "learner")).toBe(false);
+  });
+  it("only a super admin can give someone a course that is sold in the store", () => {
+    expect(assignSoldBlocked("assigned", "super_admin")).toBe(false);
+    expect(assignSoldBlocked("assigned", "admin")).toBe(true);
+    expect(assignSoldBlocked("assigned", "manager")).toBe(true);
+    expect(assignSoldBlocked("open", "manager")).toBe(false);
+    expect(assignSoldBlocked("approval", "admin")).toBe(false);
+    expect(assignSoldBlocked(null, "manager")).toBe(false);
   });
 });

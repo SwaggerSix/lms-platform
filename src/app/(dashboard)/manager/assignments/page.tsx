@@ -143,11 +143,14 @@ export default async function AssignmentsPage() {
   });
 
   // Fetch published courses for the assignment modal
-  const { data: coursesData } = await service
+  // A course sold in the store is only a super admin's to give away
+  // (POST /api/enrollments refuses it for anyone else).
+  let coursesQuery = service
     .from("courses")
     .select("id, title, estimated_duration, course_type, category:categories(name)")
-    .eq("status", "published")
-    .order("title", { ascending: true });
+    .eq("status", "published");
+  if (currentUser.role !== "super_admin") coursesQuery = coursesQuery.neq("enrollment_type", "assigned");
+  const { data: coursesData } = await coursesQuery.order("title", { ascending: true });
 
   const courses: Course[] = (coursesData ?? []).map((c: any) => ({
     id: c.id,

@@ -1,5 +1,11 @@
 import { createClient } from "@/lib/supabase/server";
-import { ASSIGNED_ONLY_MESSAGE, canEnrolOthers, selfEnrolBlocked } from "@/lib/enrollments/assign-scope";
+import {
+  ASSIGNED_ONLY_MESSAGE,
+  SOLD_COURSE_MESSAGE,
+  assignSoldBlocked,
+  canEnrolOthers,
+  selfEnrolBlocked,
+} from "@/lib/enrollments/assign-scope";
 import { createServiceClient } from "@/lib/supabase/service";
 import { NextRequest, NextResponse } from "next/server";
 import { dispatchWebhook } from "@/lib/webhooks/dispatcher";
@@ -221,6 +227,11 @@ export async function POST(request: NextRequest) {
   // it enrols them from the store's checkout, which doesn't come through here.
   if (targetUserId === profile.id && selfEnrolBlocked(course?.enrollment_type, profile.role)) {
     return NextResponse.json({ error: ASSIGNED_ONLY_MESSAGE }, { status: 403 });
+  }
+
+  // Giving a sold course to someone else is a super admin's call.
+  if (targetUserId !== profile.id && assignSoldBlocked(course?.enrollment_type, profile.role)) {
+    return NextResponse.json({ error: SOLD_COURSE_MESSAGE }, { status: 403 });
   }
 
   if (course?.enrollment_type === "approval" && !canEnrolOthers(profile.role)) {
