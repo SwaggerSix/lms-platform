@@ -187,11 +187,10 @@ export default async function AssignmentsPage() {
   const neededIds = [...new Set([...certCourseIds.values()].flat())];
   const certCourseTitles = new Map<string, string>();
   if (neededIds.length > 0) {
-    const { data: titled } = await service
-      .from("courses")
-      .select("id, title")
-      .in("id", neededIds)
-      .eq("status", "published");
+    let q = service.from("courses").select("id, title").in("id", neededIds).eq("status", "published");
+    // A course sold in the store is only a super admin's to give away.
+    if (currentUser.role !== "super_admin") q = q.neq("enrollment_type", "assigned");
+    const { data: titled } = await q;
     for (const c of titled ?? []) certCourseTitles.set(c.id, c.title ?? "Untitled Course");
   }
   const tenant =

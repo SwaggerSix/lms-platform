@@ -27,7 +27,9 @@ import { newlyEnrolled, recordWaiting, stillWaiting } from "@/lib/certifications
  *   an organization: their direct reports). A course held back by a prerequisite is enrolled, and emailed
  *   about, when the learner finishes the earlier course (unlock.ts).
  *
- * Anyone but a super admin may only use courses licensed to their tenant.
+ * Anyone but a super admin may only use courses licensed to their tenant,
+ * and may not use a course that is sold in the store (enrollment_type
+ * "assigned"): enrolling someone in it for free is a super admin's call.
  */
 
 // Up to 50 people, each on several courses.
@@ -62,8 +64,15 @@ async function loadCertification(service: Service, admin: Admin, request: NextRe
   const loaded = await loadCertificationCourses(service, cert);
   if (!loaded) return fail("Internal server error", 500);
 
-  // A client admin acts only on courses their tenant is licensed for.
   if (admin.role !== "super_admin") {
+    // A course sold in the store is bought, or given by a super admin.
+    if (loaded.sold.length) {
+      return fail(
+        `${loaded.sold.join(", ")} ${loaded.sold.length === 1 ? "is" : "are"} sold in the store. Only a platform administrator can enroll people without a purchase.`,
+        403
+      );
+    }
+    // A client admin acts only on courses their tenant is licensed for.
     const tenant = await getTenantScope(admin.id, admin.role, request);
     if (tenant && loaded.courses.some((c) => !tenant.courseIds.includes(c.id))) {
       return fail("This certification's courses are not available to your organization", 403);
