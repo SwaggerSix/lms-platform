@@ -34,6 +34,8 @@ export interface CertCourse {
   title: string;
   /** draft, published or archived. Learners can only open a published course. */
   status?: string | null;
+  /** "assigned": sold in the store, or assigned by a platform administrator. */
+  enrollment_type?: string | null;
   available_from: string | null;
   available_until: string | null;
 }
@@ -214,17 +216,19 @@ export async function enrollInCertificationCourses(
 /**
  * The courses of a certification, in its own order (e.g. MOS-100 before
  * MOS-230). `missing` counts required courses that no longer exist;
- * `unpublished` names those that exist but are a draft or archived.
+ * `unpublished` names those that exist but are a draft or archived; `sold`
+ * names those sold in the store (enrollment_type "assigned"), which only a
+ * super admin may give away.
  */
 export async function loadCertificationCourses(
   service: SupabaseClient,
   cert: CourseRequirement & { course_id?: string | null }
-): Promise<{ courses: CertCourse[]; missing: number; unpublished: string[] } | null> {
+): Promise<{ courses: CertCourse[]; missing: number; unpublished: string[]; sold: string[] } | null> {
   const ids = certificationCourseIds(cert);
-  if (!ids.length) return { courses: [], missing: 0, unpublished: [] };
+  if (!ids.length) return { courses: [], missing: 0, unpublished: [], sold: [] };
   const { data, error } = await service
     .from("courses")
-    .select("id, title, status, available_from, available_until")
+    .select("id, title, status, enrollment_type, available_from, available_until")
     .in("id", ids);
   if (error) {
     console.error("Certification enroll: course lookup failed:", error.message);
@@ -236,5 +240,6 @@ export async function loadCertificationCourses(
     courses,
     missing: ids.length - courses.length,
     unpublished: courses.filter((c) => c.status !== "published").map((c) => c.title),
+    sold: courses.filter((c) => c.enrollment_type === "assigned").map((c) => c.title),
   };
 }

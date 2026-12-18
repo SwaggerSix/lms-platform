@@ -22,7 +22,7 @@ let prerequisites: Record<string, unknown>[];
 let enrollments: { user_id: string; course_id: string; status: string; score: number | null }[];
 let inserted: Record<string, unknown>[];
 let requests: { id: string; certification_id: string; user_id: string; assigned_by: string; due_date: string | null; fulfilled_at: string | null }[];
-let courseRows: { id: string; title: string; status: string; available_from: null; available_until: null }[];
+let courseRows: { id: string; title: string; status: string; enrollment_type?: string; available_from: null; available_until: null }[];
 let prerequisiteError: { message: string } | null;
 let tenantCourseIds: string[] | null;
 let neverSignedIn: boolean;
@@ -292,6 +292,27 @@ describe("/api/certifications/[id]/enroll", () => {
     const res = await enroll({ user_ids: [A] });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toContain("MOS-230");
+    expect(inserted).toHaveLength(0);
+  });
+
+  it("keeps a course sold in the store to super admins", async () => {
+    courseRows[0].enrollment_type = "assigned";
+    // The super admin (the default caller) may still enroll people.
+    expect((await enroll({ user_ids: [A] })).status).toBe(200);
+    expect(inserted.length).toBeGreaterThan(0);
+    inserted.length = 0;
+
+    for (const caller of [
+      { id: "admin-1", role: "admin", organization_id: "org-1" },
+      { id: "mgr-1", role: "manager", organization_id: "org-1" },
+    ]) {
+      admin = caller;
+      const res = await enroll({ user_ids: [A] });
+      expect(res.status).toBe(403);
+      expect((await res.json()).error).toContain("MOS-100");
+      const got = await GET(new NextRequest(`http://localhost/api/certifications/${CERT}/enroll`), params);
+      expect(got.status).toBe(403);
+    }
     expect(inserted).toHaveLength(0);
   });
 
